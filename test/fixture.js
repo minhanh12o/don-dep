@@ -1,0 +1,25 @@
+'use strict';
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const plist = require('plist');
+module.exports = function make(root) {
+  fs.rmSync(root, { recursive: true, force: true });
+  const home = path.join(root, 'home'), apps = path.join(root, 'Applications');
+  const w = (p, size = 8192, seed = p) => { p = path.isAbsolute(p) ? p : path.join(home, p); fs.mkdirSync(path.dirname(p), { recursive: true }); const b = Buffer.alloc(size); const k = crypto.createHash('sha256').update(seed).digest(); for (let i = 0; i < size; i += 4096) k.copy(b, i); fs.writeFileSync(p, b); return p; };
+  const pl = (p, o) => { p = path.isAbsolute(p) ? p : path.join(home, p); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, plist.build(o)); };
+  const app = (n, bid, size, extra = '') => { const d = path.join(apps, extra, n + '.app'); pl(d + '/Contents/Info.plist', { CFBundleIdentifier: bid, CFBundleShortVersionString: '2.1' }); w(d + '/Contents/MacOS/' + n, size); return d; };
+  w('Library/Caches/com.studio.Lumen/a.bin', 9e6); w('Library/Caches/com.apple.Safari/x', 5e6); w('Library/Caches/Google/Chrome/x', 21e6); w('Library/Caches/com.notes.Quill/x', 4e6); w('Library/Caches/pip/x', 6e6);
+  w('Library/Logs/Lumen/run.log', 2e6); w('Library/Logs/old.log', 1e6);
+  w('Library/Containers/com.store.Paint/Data/Library/Caches/tmp/x', 3e6); w('Library/Containers/com.apple.mail/Data/Library/Mail Downloads/A/hop-dong.pdf', 2e6);
+  w('.npm/_cacache/x', 12e6); w('.cache/huggingface/model', 30e6); w('.ssh/id_ed25519', 5000);
+  w('Library/Developer/Xcode/DerivedData/App-abc/x', 14e6);
+  w('Library/Keychains/login.keychain-db', 9000);
+  w('Downloads/Quill-3.dmg', 18e6); w('Downloads/anh.jpg', 3e6, 'anh'); w('Pictures/Dalat/anh.jpg', 3e6, 'anh'); w('Pictures/Dalat/anh (1).jpg', 3e6, 'anh'); w('Pictures/khac.jpg', 3e6, 'khac');
+  w('Movies/phim-da-lat.mov', 60e6); w('Movies/ban-nhap.mov', 25e6, 'v'); w('Documents/ban-nhap.mov', 25e6, 'v'); w('Movies/Du an.fcpbundle/media/x.mov', 40e6); w('Pictures/Photos Library.photoslibrary/originals/a.jpg', 44e6); w('Documents/web/node_modules/big', 33e6); w('Library/Application Support/huge.bin', 50e6);
+  pl('Library/LaunchAgents/com.gone.helper.plist', { Label: 'x', ProgramArguments: ['/khong/co/that'] }); pl('Library/LaunchAgents/com.ok.plist', { Label: 'y', Program: '/bin/sh' });
+  app('Lumen', 'com.studio.Lumen', 40e6); app('Lumen Pro', 'com.studio.Lumen.pro', 30e6); app('Quill', 'com.notes.Quill', 22e6); app('Safari', 'com.apple.Safari', 5e6); app('Paint', 'com.store.Paint', 12e6, 'Studio');
+  pl('Library/Preferences/com.studio.Lumen.plist', { a: 1 }); pl('Library/Preferences/com.studio.Lumen.pro.plist', { a: 1 }); pl('Library/Preferences/com.studio.Lumen2.plist', { a: 1 });
+  w('Library/Application Support/Lumen/data.db', 7e6); w('Library/Application Support/com.studio.Lumen/x', 3e6); w('Library/Group Containers/ABCDE12345.com.studio.Lumen/x', 1e6); w('Library/Saved Application State/com.studio.Lumen.savedState/x', 9000);
+  fs.mkdirSync(path.join(home, '.Trash'), { recursive: true });
+  fs.symlinkSync(path.join(home, '.ssh'), path.join(home, 'Downloads/lien-ket'));
+  return { home, apps, w };
+};

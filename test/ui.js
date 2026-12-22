@@ -1,0 +1,24 @@
+const { _electron } = require('playwright-core'), path = require('path'), fs = require('fs'), A = require('assert');
+const fx = require('./fixture')('/tmp/gon-ui');
+(async () => {
+  fs.rmSync('/tmp/gon-ud', { recursive: true, force: true }); const app = await _electron.launch({ args: ['--no-sandbox', '--disable-gpu', '.', '--user-data-dir=/tmp/gon-ud'], cwd: path.join(__dirname, '..'), env: { ...process.env, DD_HOME: fx.home, DD_APPS: fx.apps } });
+  const w = await app.firstWindow(); const errs = []; w.on('pageerror', (e) => { errs.push(e.message); console.log('LOI', e.stack.slice(0,400)); }); w.on('console', (m) => m.type() === 'error' && errs.push(m.text()));
+  const shot = (n) => w.screenshot({ path: `/tmp/s-${n}.png` }); const nav = (t) => w.click(`nav button:has-text("${t}")`); const H = (p) => path.join(fx.home, p), X = fs.existsSync;
+  await w.waitForSelector('text=Bắt đầu'); await w.waitForTimeout(500); await shot('welcome'); await w.click('text=Bắt đầu'); await w.waitForSelector('.hero'); await w.waitForTimeout(300); await shot('home');
+  await nav('Dọn rác'); await w.waitForTimeout(200); await shot('intro'); await w.click('main .pri'); await w.waitForSelector('.cat', { timeout: 6000 }).catch(async (e) => { console.log(await w.evaluate(() => document.querySelector('main').innerText)); throw e; }); await w.click('.cat .t >> nth=0'); await shot('junk');
+  await w.click('footer .pri'); await w.waitForSelector('.dlg'); await shot('confirm'); await w.keyboard.press('Escape'); A(X(H('Library/Caches/pip')));
+  await w.click('footer .pri'); await w.click('.dlg .pri'); await w.waitForSelector('.note'); await shot('junkdone');
+  A(!X(H('Library/Caches/pip'))); A(X(H('Library/Caches/com.apple.Safari'))); A(X(H('.cache/huggingface'))); A(X(H('Downloads/Quill-3.dmg')));
+  await nav('Tệp lớn'); await w.selectOption('select', '50000000'); await w.click('main .pri'); await w.waitForSelector('.it'); await shot('large'); A.equal(await w.locator('.it').count(), 1);
+  await nav('Tệp trùng'); await w.click('main .pri'); await w.waitForSelector('.grp'); await w.click('text=Chọn các bản thừa'); await shot('dupes');
+  await w.click('footer .pri'); await w.click('.dlg .pri'); await w.waitForSelector('.note'); A(X(H('Pictures/Dalat/anh.jpg'))); A(!X(H('Downloads/anh.jpg'))); A(!X(H('Pictures/Dalat/anh (1).jpg')));
+  await nav('Gỡ ứng dụng'); await w.waitForSelector('.it'); await shot('apps'); await w.click('[aria-label="Gỡ Lumen"]'); await w.waitForSelector('.dlg .it'); await shot('uninstall'); await w.click('.dlg .pri'); await w.waitForSelector('.note');
+  A(!X(path.join(fx.apps, 'Lumen.app'))); A(X(path.join(fx.apps, 'Lumen Pro.app'))); A(X(H('Library/Application Support/Lumen'))); A(!X(H('Library/Preferences/com.studio.Lumen.plist')));
+  await nav('Cài đặt'); await w.waitForSelector('.rowline'); await shot('set');
+  await nav('Tổng quan'); await w.waitForSelector('.hero'); await w.waitForTimeout(300); await w.click('main >> text=Dọn Thùng rác…'); await w.click('.dlg .pri'); await w.waitForTimeout(600); A.equal(fs.readdirSync(H('.Trash')).length, 0);
+  const bad = await w.evaluate(() => dd.junkTrash(['/etc/hosts', 99999, null])); A.equal(bad.done.length, 0);
+  await w.evaluate(() => dd.setSetting('dark', true)); await w.emulateMedia({ colorScheme: 'dark' }); await nav('Dọn rác'); await shot('dark');
+  await app.evaluate(() => global.__dd.togglePop(null, { x: 700, y: 0, width: 40, height: 22 })); await w.waitForTimeout(1500);
+  const p = app.windows().find((x) => x.url().includes('pop')); await p.screenshot({ path: '/tmp/s-pop.png' });
+  console.log('errs', errs, 'OK'); await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+})().catch((e) => { console.error('FAIL', e.message.slice(0, 900)); process.exit(1); });
