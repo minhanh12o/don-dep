@@ -5,7 +5,7 @@
 Cần Mac chip Apple, macOS 13 trở lên.
 
 ## Cài đặt
-1. Tải `Don-Dep-2.0.dmg` trong mục **Releases**.
+1. Tải [Don-Dep-2.0.dmg](https://github.com/minhanh12o/don-dep/raw/bo-cai/Don-Dep-2.0.dmg).
 2. Mở tệp, kéo cây chổi vào **Ứng dụng**.
 3. Nếu macOS chặn lần đầu: **Cài đặt → Quyền riêng tư & Bảo mật → Vẫn mở**.
 

@@ -34,4 +34,4 @@ kb=int(sp.check_output(['du','-sk',ST]).split()[0]);
 with open(IMG,'wb') as f: f.truncate((kb+kb//8+20000)*1024)
 sp.check_call(['mkfs.hfsplus','-v',V,IMG],stdout=sp.DEVNULL); q=dict(stdout=sp.DEVNULL,stderr=sp.DEVNULL)
 sp.check_call([T+'hfs/hfsplus','-s','clone_link','-m','no',IMG,'addall',ST],**q); sp.check_call([T+'hfs/hfsplus',IMG,'attr','/','C'],**q)
-os.makedirs('dist',exist_ok=True); sp.check_call([T+'dmg/dmg','-c','zlib','build',IMG,OUT],**q); print(OUT,os.path.getsize(OUT)//10**6,'MB')
+os.makedirs('dist',exist_ok=True); sp.check_call([T+'dmg/dmg','-c','lzma','build',IMG,OUT],**q); print(OUT,os.path.getsize(OUT)//10**6,'MB')
