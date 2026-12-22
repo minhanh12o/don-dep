@@ -1,156 +1,212 @@
 'use strict';
-const $ = (s) => document.querySelector(s);
-const main = $('#main');
-const NAV = [['home', 'Tổng quan'], ['junk', 'Dọn rác'], ['apps', 'Gỡ ứng dụng'], ['large', 'Tệp lớn và cũ'], ['dupes', 'Tệp trùng']];
-const st = { page: 'home', busy: {}, prog: {}, junk: null, large: null, dupes: null, apps: null, sel: { junk: new Set(), large: new Set(), dupes: new Set() }, open: new Set(), res: {}, limit: {}, f: { min: 1e8, age: 0, type: '', q: '' }, root: {} };
+const $ = (s) => document.querySelector(s), main = $('#main');
+const NAV = [['care', 'Dọn nhanh'], ['apps', 'Gỡ ứng dụng'], ['files', 'Tệp lớn và trùng'], ['map', 'Bản đồ ổ đĩa'], ['start', 'Mở cùng máy'], ['hist', 'Lịch sử dọn']];
+const FN = { care: 'scanCare', large: 'scanLarge', dupes: 'scanDupes', apps: 'scanApps', orphans: 'scanOrphans', map: 'scanMap' };
+const TOOL = Object.fromEntries(Object.entries(FN).map(([a, b]) => [b, a]));
+const st = { page: 'care', busy: {}, err: {}, res: {}, now: {}, sel: { care: new Set(), large: new Set(), dupes: new Set(), orphans: new Set() }, group: null, tabA: 'apps', tabF: 'large', f: { min: 1e8, type: '', sort: 'size', q: '', asort: 'name' }, root: {}, trail: [], lim: {}, open: {} };
 const sum = (a) => a.reduce((t, i) => t + i.size, 0);
 const btn = (t, f, c = '', x = {}) => h('button', { className: 'btn ' + c, onclick: f, ...x }, t);
-const items = (k) => (k === 'dupes' ? (st.dupes || []).flat() : k === 'junk' ? st.junk?.items || [] : st[k] || []);
-const chosen = (k) => items(k).filter((i) => st.sel[k].has(i.id));
+const tag = (t, c = '') => h('span', { className: 'tag ' + c }, t);
+const name = (b, s, one) => h('div', { className: 'nm' }, h('b', { title: b }, b), s != null && h('small', { className: one ? 'one' : '', title: one ? s : '' }, s));
+const head = (t, d, ...act) => h('div', { className: 'hd' }, h('div', {}, h('h1', {}, t), d && h('p', {}, d)), act.some(Boolean) && h('div', { className: 'act' }, act));
+const box = (...k) => h('div', { className: 'box' }, k);
+const pg = (...k) => h('div', { className: 'pg' }, k);
+const foot = (n, count, act, label = 'mục đã chọn, sẽ vào Thùng rác') => h('div', { className: 'foot' }, h('div', {}, h('b', {}, size(n)), ` trong ${num(count)} ${label}`), act);
+const errBox = (k) => st.err[k] && h('div', { className: 'note bad', role: 'alert' }, h('div', {}, h('b', {}, 'Chưa xong'), h('div', { className: 'sm' }, st.err[k])));
+const sel = (v, o, f, l) => h('select', { 'aria-label': l, onchange: (e) => f(e.target.value) }, o.map(([a, b]) => h('option', { value: a, selected: String(a) === String(v) }, b)));
+const seg = (v, o, f) => h('div', { className: 'seg' }, o.map(([a, b]) => h('button', { 'aria-pressed': String(a === v), onclick: () => f(a) }, b)));
+const hero = (img, ...k) => h('div', { className: 'pg fix' }, h('div', { className: 'hero grow' }, h('div', {}, k), art(img)));
 
 function nav() {
-  const add = ([id, t]) => h('button', { 'aria-current': st.page === id ? 'page' : null, onclick: () => go(id) }, ic(id), h('span', {}, t), st.busy[id] ? h('small', {}, 'đang quét') : id === 'junk' && st.junk ? h('small', {}, size(sum(st.junk.items))) : null);
-  $('#nav').replaceChildren(h('div', { className: 'brand' }, art('icon'), 'Dọn Dẹp'), ...NAV.map(add), h('div', { className: 'sp' }), add(['set', 'Cài đặt']), h('div', { className: 'by' }, 'clone app by Minhanh12o'));
+  const b = ([id, t]) => h('button', { 'aria-current': st.page === id ? 'page' : null, onclick: () => go(id) }, h('span', {}, t), id === 'set' && st.home?.update ? h('i', { className: 'dot', title: 'Có bản mới' }) : busyOn(id) ? h('small', {}, 'đang quét') : null);
+  $('#nav').replaceChildren(h('div', { className: 'brand' }, art('icon'), 'Dọn Dẹp'), ...NAV.map(b), h('div', { className: 'sp' }), b(['set', 'Cài đặt']), h('div', { className: 'by' }, 'clone app by Minhanh12o'));
 }
-function go(p) { st.page = p; render(); if (p === 'home' || p === 'set') load(p); if (p === 'apps' && !st.apps && !st.busy.apps) scan('apps'); }
-async function load(p) { if (p === 'home') st.home = await dd.overview(); else st.set = await dd.settings(); if (st.page === p) render(); }
-function render() { if (st.welcome) return; nav(); const y = $('.body')?.scrollTop || 0; const same = main.dataset.p === st.page; main.dataset.p = st.page; main.replaceChildren(...[PAGES[st.page]()].flat(9).filter(Boolean)); if (same && $('.body') && y) $('.body').scrollTop = y; }
-const head = (t, d, ...act) => h('header', {}, h('div', {}, h('h1', {}, t), d && h('p', {}, d)), h('div', { className: 'act' }, act));
+const busyOn = (id) => ({ care: ['care'], apps: ['apps', 'orphans'], files: ['large', 'dupes'], map: ['map'] }[id] || []).some((k) => st.busy[k]);
+function render() {
+  if (st.welcome) return; nav(); const old = $('.pg, .scr'), y = old?.scrollTop || 0, y2 = $('.scr')?.scrollTop || 0, key = st.page + st.tabA + st.tabF + (st.group || ''), same = main.dataset.p === key; main.dataset.p = key;
+  main.replaceChildren(...[PAGES[st.page]()].flat(9).filter(Boolean)); if (same) { if ($('.pg')) $('.pg').scrollTop = y; if ($('.scr')) $('.scr').scrollTop = y2; } if (st.page === 'map') drawMap();
+}
+async function go(p) { if (p) { if (p !== st.page) st.group = null; st.page = p; } render(); st.home = await dd.home(); if (st.page === 'set') st.set = await dd.settings(); if (st.page === 'hist') { st.hist = await dd.history(); st.trash = await dd.trashSize(); } if (st.page === 'start' && !st.start) st.start = await dd.startup(); render(); if (st.page === 'apps' && !st.apps && !st.busy.apps) scan('apps'); }
 
 async function scan(k) {
-  st.busy[k] = true; st.res[k] = null; st.err = null; render();
+  st.busy[k] = true; st.err[k] = null; st.res[k] = null; st.now[k] = ''; if (k === 'care') { st.steps = {}; st.group = null; } render();
   try {
-    const r = await (k === 'large' ? dd.large({ root: st.root.large?.path, min: st.f.min }) : k === 'dupes' ? dd.dupes({ root: st.root.dupes?.path }) : dd[k]());
+    const r = await (k === 'large' || k === 'dupes' ? dd[k]({ root: st.root[k]?.path, min: st.f.min }) : dd[k]());
     if (r) {
-      if (k === 'junk') { st.junk = r; st.sel.junk = new Set(r.items.filter((i) => i.on).map((i) => i.id)); }
-      else { st[k] = r.items || r.groups || r.apps; if (st.sel[k]) st.sel[k].clear(); if (k === 'apps') loadIcons(); }
-      st.limit[k] = 200;
+      if (k === 'care') { st.care = r; st.sel.care = new Set(r.groups.flatMap((g) => g.items).filter((i) => i.on).map((i) => i.id)); }
+      else if (k === 'map') { st.map = r; st.trail = []; st.node = r.node; st.crumbs = [r.node.name]; }
+      else { st[k] = r.items || r.groups || r.apps; st.sel[k]?.clear(); if (k === 'apps') { st.app = null; icons(); } }
+      st.lim[k] = 200;
     }
-  } catch (e) { st.err = String(e.message || e); }
+  } catch (e) { st.err[k] = String(e.message || e).replace(/^.*?Error: /, ''); }
   st.busy[k] = false; render();
 }
-async function loadIcons() { for (const a of st.apps) { a.ico = await dd.icon(a.id); const e = document.getElementById('i' + a.id); if (e && a.ico) e.replaceWith(h('img', { className: 'ico', src: a.ico, alt: '', id: 'i' + a.id, style: 'background:none' })); } }
+async function icons() { for (const a of st.apps) { a.ico = await dd.icon(a.id); if (a.ico) document.querySelectorAll('[data-i="' + a.id + '"]').forEach((e) => e.replaceWith(ico(a))); } }
+const ico = (a) => (a.ico ? h('img', { className: 'ico', src: a.ico, alt: '', 'data-i': a.id }) : h('div', { className: 'ico', 'data-i': a.id }, a.name[0]));
 dd.onGo((k) => go(k));
-dd.onProgress((m) => { const k = { scanJunk: 'junk', scanLarge: 'large', scanDupes: 'dupes', scanApps: 'apps' }[m.fn]; st.prog[k] = m.text; if (st.page === k && $('.now')) $('.now').textContent = m.text; });
-const FN = { junk: 'scanJunk', large: 'scanLarge', dupes: 'scanDupes', apps: 'scanApps' };
-const intro = (img, kids, c = '', x = {}) => h('div', { className: 'intro ' + c, ...x }, h('div', {}, kids), art(img));
-const busy = (k, t) => intro(k, [h('h1', {}, t), h('div', { className: 'load' }, h('i')), h('div', { className: 'now' }, st.prog[k] || ''), btn('Dừng', () => dd.cancel(FN[k]))], 'busy', { role: 'status' });
-const points = (...a) => h('ul', {}, a.map((t) => h('li', {}, ic('ok'), t)));
-const errBox = () => st.err && h('div', { className: 'note bad' }, h('div', {}, h('b', {}, 'Quét chưa xong'), h('p', {}, st.err)));
+dd.onProgress((m) => {
+  if (m.fn === 'update') { st.pct = m.pct; const i = $('#upbar'); if (i) i.style.width = m.pct + '%'; return; }
+  const k = TOOL[m.fn]; if (!k) return; if (m.step) { const o = ['junk', 'dupes', 'orphans', 'done'], n = o.indexOf(m.step); st.steps[m.step] = 'run'; if (n > 0) st.steps[o[n - 1]] = m.size || 0; if (st.page === 'care' && st.busy.care) render(); }
+  if (m.text) { st.now[k] = m.text; const e = $('.now[data-k="' + k + '"]'); if (e) e.textContent = m.text; }
+});
+const working = (k, t, img = 'junk') => hero(img, h('h1', {}, t), h('div', { className: 'load in' }, h('i')), h('div', { className: 'now', 'data-k': k }, st.now[k] || ''), btn('Dừng', () => dd.cancel(FN[k])));
 
 /* ---------- Hộp thoại ---------- */
-function modal(title, text, body, ok, okText, img = 'junk') {
+function modal(title, text, body, okText, img = 'junk') {
   return new Promise((res) => {
-    const end = (v) => { document.removeEventListener('keydown', key); $('#modal').replaceChildren(); res(v); };
-    const key = (e) => { if (e.key === 'Escape') end(false); };
-    document.addEventListener('keydown', key);
-    const no = btn('Hủy', () => end(false));
-    $('#modal').replaceChildren(h('div', { className: 'dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('div', { className: 'top' }, art(img), h('div', {}, h('h2', {}, title), h('p', {}, text))), body && h('div', { className: 'ls' }, body), h('div', { className: 'end' }, no, btn(okText, () => end(ok ? ok() : true), 'pri'))));
-    no.focus();
+    const back = document.activeElement, end = (v) => { document.removeEventListener('keydown', key); $('#modal').replaceChildren(); $('#nav').inert = main.inert = false; back?.focus?.(); res(v); };
+    const key = (e) => { if (e.key === 'Escape') end(false); }; document.addEventListener('keydown', key);
+    const no = btn(okText ? 'Hủy' : 'Đóng', () => end(false)); $('#nav').inert = main.inert = true;
+    $('#modal').replaceChildren(h('div', { className: 'dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('div', { className: 'top' }, img && art(img), h('div', {}, h('h2', {}, title), text && h('p', {}, text))), body && h('div', { className: 'ls' }, body), h('div', { className: 'end' }, no, okText && btn(okText, () => end(true), 'pri')))); no.focus();
   });
 }
-async function remove(k) {
-  const c = chosen(k); if (!c.length) return;
-  const warn = k === 'junk' && c.some((i) => i.cat === 'backups');
-  const ok = await modal(`Chuyển ${num(c.length)} mục vào Thùng rác?`, `Khoảng ${size(sum(c))}. Bạn vẫn lấy lại được cho đến khi dọn Thùng rác.${warn ? ' Trong đó có bản sao lưu iPhone hoặc iPad.' : ''}`,
-    c.slice(0, 8).map((i) => h('div', { className: 'it flat' }, h('div', { className: 'nm' }, h('div', {}, i.name), h('small', {}, i.dir)), h('span', { className: 'sz' }, size(i.size)))).concat(c.length > 8 ? h('p', {}, `và ${num(c.length - 8)} mục nữa`) : []), null, 'Chuyển vào Thùng rác', k);
-  if (!ok) return;
-  const r = await dd[k + 'Trash'](c.map((i) => i.id)); drop(k, r); render();
+const preview = (c) => box(c.slice(0, 8).map((i) => h('div', { className: 'r' }, name(nice(i.name), i.dir, true), h('span', { className: 'sz' }, size(i.size)))), c.length > 8 && h('div', { className: 'r sm' }, `và ${num(c.length - 8)} mục nữa`));
+async function trash(k, list, call, img = 'junk') {
+  if (!list.length) return false; const heavy = list.some((i) => i.cat === 'backups') ? ' Trong đó có bản sao lưu iPhone hoặc iPad.' : '';
+  if (!await modal(`Chuyển ${num(list.length)} mục vào Thùng rác?`, `Khoảng ${size(sum(list))}. Bạn vẫn lấy lại được cho đến khi dọn Thùng rác.${heavy}`, preview(list), 'Chuyển vào Thùng rác', img)) return false;
+  const r = await call(list.map((i) => i.id)); st.res[k] = r; r.done.forEach((i) => st.sel[k]?.delete(i)); return r;
 }
-function drop(k, r) {
-  const d = new Set(r.done); st.res[k] = r; r.done.forEach((i) => st.sel[k]?.delete(i));
-  if (k === 'junk') st.junk.items = st.junk.items.filter((i) => !d.has(i.id));
+const result = (k) => { const r = st.res[k]; return r && [r.done.length > 0 && h('div', { className: 'note ok', role: 'status' }, h('div', {}, h('b', {}, `Đã chuyển ${num(r.done.length)} mục, khoảng ${size(r.bytes)}, vào Thùng rác`), h('div', { className: 'sm' }, 'Ổ đĩa trống thêm sau khi dọn Thùng rác.')), btn('Dọn Thùng rác…', emptyTrash)), failed(r)]; };
+const failed = (r) => r.failed.length > 0 && h('div', { className: 'note bad' }, h('div', {}, h('b', {}, `${num(r.failed.length)} mục giữ nguyên`), r.failed.slice(0, 4).map((f) => h('div', { className: 'sm' }, `${f.name}: ${f.why}`)), r.failed.length > 4 && h('div', { className: 'sm' }, `và ${num(r.failed.length - 4)} mục khác`)));
+async function emptyTrash() {
+  if (!await modal('Dọn Thùng rác?', 'Mọi thứ trong Thùng rác sẽ bị xóa hẳn, kể cả tệp bạn bỏ vào từ trước. Không lấy lại được.', null, 'Xóa hẳn')) return;
+  const r = await dd.emptyTrash(); st.res = {}; if (r.ok) st.emptied = true; else await modal('Chưa dọn được', 'Hãy cho phép Dọn Dẹp điều khiển Finder khi macOS hỏi, hoặc dọn Thùng rác trong Finder.', null, null); go();
+}
+function check(k, ids, label) { const n = ids.filter((i) => st.sel[k].has(i)).length; return h('input', { type: 'checkbox', checked: n > 0 && n === ids.length, indeterminate: n > 0 && n < ids.length, 'aria-label': label, onchange: (e) => { ids.forEach((i) => (e.target.checked ? st.sel[k].add(i) : st.sel[k].delete(i))); render(); } }); }
+// "com.hang.Ten" hiện thành "Ten", còn tên đầy đủ nằm ở dòng đường dẫn
+const nice = (n) => { const m = /^[a-z]{2,12}\.[\w-]+\.([\w .-]+?)(\.plist|\.savedState|\.binarycookies)?$/.exec(n); return m && !/\.(dmg|pkg|zip|log)$/i.test(n) ? m[1][0].toUpperCase() + m[1].slice(1) : n; };
+const row = (k, i, sub, ...x) => h('div', { className: 'r' }, h('label', {}, check(k, [i.id], i.name), name(nice(i.name), sub ?? (nice(i.name) === i.name ? i.dir : `${i.dir}/${i.name}`), true)), x, h('span', { className: 'sz' }, size(i.size)), btn('Hiện', () => dd.reveal(i.id), 'link', { 'aria-label': 'Hiện trong Finder: ' + i.name }), btn('Bỏ qua mãi', () => skip(k, i), 'link', { 'aria-label': 'Bỏ qua mãi: ' + i.name }));
+async function skip(k, i) { await dd.ignoreAdd([i.id]); st.sel[k].delete(i.id); drop(k, new Set([i.id])); render(); }
+function drop(k, d) {
+  if (k === 'care') { st.care.groups.forEach((g) => { g.items = g.items.filter((i) => !d.has(i.id)); if (g.id === 'dupes') { const c = {}; g.items.forEach((i) => { c[i.g] = (c[i.g] || 0) + 1; }); g.items = g.items.filter((i) => c[i.g] > 1); } }); st.care.groups = st.care.groups.filter((g) => g.items.length); if (!st.care.groups.some((g) => g.id === st.group)) st.group = null; }
   else if (k === 'dupes') st.dupes = st.dupes.map((g) => g.filter((i) => !d.has(i.id))).filter((g) => g.length > 1);
+  else if (k === 'orphans') st.orphans = st.orphans.map((g) => ({ ...g, items: g.items.filter((i) => !d.has(i.id)) })).filter((g) => g.items.length).map((g) => ({ ...g, size: sum(g.items) }));
   else st[k] = st[k].filter((i) => !d.has(i.id));
 }
-async function emptyTrash() {
-  if (!await modal('Dọn Thùng rác?', 'Mọi thứ trong Thùng rác sẽ bị xóa hẳn, kể cả những tệp bạn bỏ vào từ trước. Không lấy lại được.', null, null, 'Xóa hẳn', 'junk')) return;
-  const r = await dd.emptyTrash(); for (const k in st.res) st.res[k] = null;
-  st.trashMsg = r.ok ? null : 'Chưa dọn được. Hãy cho phép Dọn Dẹp điều khiển Finder khi macOS hỏi, hoặc dọn Thùng rác trong Finder.'; if (st.page === 'home') load('home'); else render();
-}
-function result(k) {
-  const r = st.res[k]; if (!r) return st.trashMsg ? h('div', { className: 'note bad' }, h('div', {}, h('b', {}, st.trashMsg))) : null;
-  return [r.done.length > 0 && h('div', { className: 'note ok', role: 'status' }, ic('ok'), h('div', {}, h('b', {}, `Đã chuyển ${num(r.done.length)} mục, khoảng ${size(r.bytes)}, vào Thùng rác`), h('p', {}, 'Ổ đĩa chỉ trống thêm sau khi dọn Thùng rác.')), btn('Dọn Thùng rác…', emptyTrash)),
-    r.failed.length > 0 && h('div', { className: 'note bad' }, h('div', {}, h('b', {}, `${num(r.failed.length)} mục giữ nguyên`), r.failed.slice(0, 5).map((f) => h('p', {}, `${f.name}: ${f.why}`)), r.failed.length > 5 && h('p', {}, `và ${num(r.failed.length - 5)} mục khác`)))];
-}
-function check(k, ids, label) {
-  const n = ids.filter((i) => st.sel[k].has(i)).length;
-  return h('input', { type: 'checkbox', checked: n > 0 && n === ids.length, indeterminate: n > 0 && n < ids.length, 'aria-label': label, onchange: (e) => { ids.forEach((i) => (e.target.checked ? st.sel[k].add(i) : st.sel[k].delete(i))); render(); } });
-}
-const row = (k, i, extra, flat) => h('div', { className: 'it' + (flat ? ' flat' : '') }, h('label', {}, check(k, [i.id], i.name), h('div', { className: 'nm' }, h('div', { title: i.path }, i.name), h('small', {}, i.dir))), extra, h('span', { className: 'sz' }, size(i.size)), btn('Hiện', () => dd.reveal(i.id), 'link', { 'aria-label': 'Hiện trong Finder: ' + i.name }));
-const foot = (k) => { const c = chosen(k); return h('footer', {}, h('div', {}, h('b', {}, size(sum(c))), ` trong ${num(c.length)} mục đã chọn`), btn('Chuyển vào Thùng rác', () => remove(k), 'pri', { disabled: !c.length })); };
-const more = (k, n) => n > st.limit[k] && btn(`Hiện thêm (còn ${num(n - st.limit[k])})`, () => { st.limit[k] += 300; render(); }, 'link');
-const empty = (t, d) => h('div', { className: 'empty' }, art('broom'), h('h2', {}, t), h('p', {}, d));
-const where = (k) => btn(st.root[k] ? 'Trong ' + st.root[k].name : 'Thư mục cá nhân', async () => { const r = await dd.pickFolder(); if (!r) return; if (r.error) { st.err = r.error; return render(); } st.root[k] = r; scan(k); }, '', { title: 'Chọn thư mục khác để quét' });
-const fda = () => h('div', { className: 'note' }, art('lock'), h('div', {}, h('b', {}, 'Cấp quyền để quét đủ'), h('p', {}, 'Bật Dọn Dẹp trong Quyền truy cập toàn bộ ổ đĩa, rồi mở lại Dọn Dẹp. Thiếu quyền này, cache App Store, Mail, bản sao lưu iPhone và Thùng rác sẽ không được tính.')), btn('Mở Cài đặt', () => dd.openPrivacy()), btn('Mở lại Dọn Dẹp', () => dd.relaunch()));
+const more = (k, n) => n > st.lim[k] && btn(`Hiện thêm, còn ${num(n - st.lim[k])}`, () => { st.lim[k] += 300; render(); }, 'link');
+const where = (k) => btn(st.root[k] ? 'Trong ' + st.root[k].name : 'Chọn thư mục khác', async () => { const r = await dd.pickFolder(); if (!r) return; if (r.error) { st.err[k] = r.error; return render(); } st.root[k] = r; scan(k); });
+const real = (g) => g.items.filter((i) => !i.keep); // bản được giữ không tính vào dung lượng dọn được
 
-const CI = { caches: 'bolt', sandbox: 'store', logs: 'file', dev: 'code', xcode: 'tool', installers: 'down', mail: 'mail', backups: 'phone', agents: 'set' };
 const PAGES = {
-  home() {
-    const o = st.home; if (!o) return h('div', { className: 'body' });
-    const j = st.junk ? sum(st.junk.items) : 0, u = o.disk.total - o.disk.free, pc = (x) => (100 * x / o.disk.total) + '%';
-    return [head('Tổng quan', null), h('div', { className: 'body' }, result('home'),
-      h('section', { className: 'hero' }, h('div', { className: 'tx' }, h('div', { className: 'n' }, size(o.disk.free), h('span', {}, ` trống trên ${size(o.disk.total)}`)),
-        h('div', { className: 'bar', role: 'img', 'aria-label': `Đã dùng ${size(u)}, có thể dọn ${size(j)}` }, h('i', { className: 'u', style: `width:${pc(Math.max(0, u - j))}` }), h('i', { className: 'j', style: `width:${pc(j)}` })),
-        h('div', { className: 'key' }, h('span', {}, h('i', { style: 'background:var(--used)' }), 'Đang dùng ', h('b', {}, size(u))), st.junk && h('span', {}, h('i', { style: 'background:var(--amb)' }), 'Rác tìm thấy ', h('b', {}, size(j)))),
-        h('div', { className: 'go' }, st.junk ? btn('Xem rác tìm thấy', () => go('junk'), 'pri big') : btn(st.busy.junk ? 'Đang quét…' : 'Quét rác', () => { go('junk'); if (!st.busy.junk) scan('junk'); }, 'pri big'))), art('broom')),
-      !o.full && fda(),
-      h('div', { className: 'cards' }, [['junk', 'Dọn rác', 'Cache, nhật ký và bộ cài cũ'], ['apps', 'Gỡ ứng dụng', 'Gỡ kèm dữ liệu để lại'], ['large', 'Tệp lớn và cũ', 'Tệp nặng lâu không mở'], ['dupes', 'Tệp trùng', 'Luôn giữ lại một bản']].map(([k, t, d]) => h('button', { className: 'card', onclick: () => go(k) }, art(k), h('h2', {}, t), h('p', {}, d)))),
-      h('div', { className: 'set' }, h('div', { className: 'rowline' }, h('div', { className: 'chip' }, ic('junk')), h('div', { className: 't' }, h('h2', {}, 'Thùng rác'), h('p', {}, o.trash == null ? 'Cần quyền ổ đĩa để biết dung lượng.' : o.trash ? `Đang giữ ${size(o.trash)}.` : 'Đang trống.')), btn('Dọn Thùng rác…', emptyTrash, '', { disabled: o.trash === 0 }))))];
-  },
-  junk() {
-    if (st.busy.junk) return busy('junk', 'Đang tìm rác');
-    if (!st.junk) return intro('junk', [errBox(), h('h1', {}, 'Dọn rác'), h('p', {}, 'Tìm những tệp mà máy tự tạo lại được, và những tệp cũ bạn có thể đã quên.'), points('Cache, nhật ký và rác lập trình', 'Bộ cài cũ, bản sao lưu iPhone', 'Luôn cho bạn xem trước khi dọn'), btn('Quét rác', () => scan('junk'), 'pri big')]);
-    const { cats, items: all } = st.junk; const by = cats.map((c) => [c, all.filter((i) => i.cat === c.id)]).filter((x) => x[1].length);
-    return [head('Dọn rác', `Tìm thấy ${size(sum(all))}. Mục cần bạn cân nhắc thì chưa được chọn sẵn.`, btn('Quét lại', () => scan('junk'))),
-      h('div', { className: 'body' }, result('junk'), !st.junk.full && fda(), !by.length && empty('Máy đang gọn', 'Không còn rác nào đáng dọn.'),
-        by.map(([c, l]) => { const o = st.open.has(c.id); return h('section', { className: 'set cat' }, h('div', { className: 'hd' }, check('junk', l.map((i) => i.id), c.name), h('button', { className: 't', 'aria-expanded': String(o), onclick: () => { o ? st.open.delete(c.id) : st.open.add(c.id); render(); } }, h('div', { className: 'chip' + (l.some((i) => i.on) ? '' : ' y') }, ic(CI[c.id])), h('div', {}, h('b', {}, c.name), h('p', {}, c.note)), ic('next')), h('span', { className: 'sz' }, size(sum(l)))), o && h('div', { className: 'its' }, l.slice(0, 400).map((i) => row('junk', i, i.running && h('span', { className: 'tag' }, 'đang mở'))))); })), foot('junk')];
-  },
-  large() {
-    if (st.busy.large) return busy('large', 'Đang tìm tệp lớn');
-    const f = st.f, sel = (v, opts, on) => h('select', { onchange: (e) => on(e.target.value) }, opts.map(([a, b]) => h('option', { value: a, selected: String(a) === String(v) }, b)));
-    if (!st.large) return intro('large', [errBox(), h('h1', {}, 'Tệp lớn và cũ'), h('p', {}, 'Quét thư mục cá nhân, trừ Thư viện hệ thống và thư viện Ảnh. macOS có thể hỏi quyền đọc Tải về, Tài liệu và Màn hình nền.'), h('label', {}, 'Từ ', sel(f.min, [[5e7, '50 MB'], [1e8, '100 MB'], [5e8, '500 MB'], [1e9, '1 GB']], (v) => { f.min = +v; })), h('div', { className: 'key' }, btn('Quét', () => scan('large'), 'pri big'), where('large'))]);
-    const l = st.large.filter((i) => (!f.age || Date.now() - i.used > f.age * 864e5) && (!f.type || i.type === f.type));
-    // chỉ tính những tệp đang hiện, tránh xóa thứ đang bị bộ lọc che
-    st.sel.large = new Set(l.filter((i) => st.sel.large.has(i.id)).map((i) => i.id));
-    return [head('Tệp lớn và cũ', `${num(l.length)} tệp, tổng ${size(sum(l))}.`, where('large'), btn('Quét lại', () => scan('large'))),
-      h('div', { className: 'tools' }, sel(f.min, [[5e7, 'Từ 50 MB'], [1e8, 'Từ 100 MB'], [5e8, 'Từ 500 MB'], [1e9, 'Từ 1 GB']], (v) => { f.min = +v; scan('large'); }), sel(f.age, [[0, 'Mọi thời điểm'], [180, 'Hơn 6 tháng chưa mở'], [365, 'Hơn 1 năm chưa mở']], (v) => { f.age = +v; render(); }), sel(f.type, [['', 'Mọi loại'], ['video', 'Video'], ['image', 'Ảnh'], ['audio', 'Âm thanh'], ['archive', 'Tệp nén, bộ cài'], ['doc', 'Tài liệu'], ['project', 'Dự án'], ['other', 'Khác']], (v) => { f.type = v; render(); })),
-      h('div', { className: 'body' }, errBox(), result('large'), !l.length && empty('Không có tệp nào khớp', 'Thử hạ mức dung lượng hoặc đổi bộ lọc.'), l.length > 0 && h('div', { className: 'set' }, l.slice(0, st.limit.large).map((i) => row('large', i, h('span', { className: 'when' }, ago(i.used)), true))), more('large', l.length)), foot('large')];
-  },
-  dupes() {
-    if (st.busy.dupes) return busy('dupes', 'Đang so nội dung tệp');
-    if (!st.dupes) return intro('dupes', [errBox(), h('h1', {}, 'Tệp trùng'), h('p', {}, 'Tìm những tệp giống hệt nhau nằm ở nhiều nơi.'), points('So toàn bộ nội dung, không chỉ so tên', 'Xét các tệp từ 1 MB trở lên', 'Mỗi nhóm luôn giữ lại ít nhất một bản'), h('div', { className: 'key' }, btn('Tìm tệp trùng', () => scan('dupes'), 'pri big'), where('dupes'))]);
-    const g = st.dupes, waste = g.reduce((a, x) => a + sum(x.slice(1)), 0);
-    return [head('Tệp trùng', g.length ? `${num(g.length)} nhóm, có thể bớt khoảng ${size(waste)}.` : null, where('dupes'), btn('Quét lại', () => scan('dupes'))),
-      g.length > 0 && h('div', { className: 'tools' }, btn('Chọn các bản thừa', () => { st.sel.dupes = new Set(g.flatMap((x) => x.slice(1)).map((i) => i.id)); render(); }), btn('Bỏ chọn', () => { st.sel.dupes.clear(); render(); }), h('span', {}, 'Bản được đánh dấu “giữ” nằm ngoài Tải về hoặc có từ trước.')),
-      h('div', { className: 'body' }, errBox(), result('dupes'), !g.length && empty('Không có tệp trùng', 'Các tệp từ 1 MB trở lên đều khác nhau.'),
-        g.slice(0, st.limit.dupes).map((x) => { const all = x.every((i) => st.sel.dupes.has(i.id)); return h('section', { className: 'set grp' }, h('div', { className: 'gh' }, h('b', {}, x[0].name), all ? h('span', { className: 'tag' }, 'hãy chừa lại một bản') : h('span', { className: 'when' }, `${x.length} bản`)), x.map((i, n) => row('dupes', i, n === 0 && h('span', { className: 'tag k' }, 'giữ'), true))); }), more('dupes', g.length)), foot('dupes')];
+  care() {
+    if (st.busy.care) { const s = st.steps || {}, L = [['junk', 'Rác, nhật ký và bộ cài'], ['dupes', 'Tệp tải về bị trùng'], ['orphans', 'Dữ liệu của ứng dụng đã gỡ']]; const d = L.filter(([k]) => typeof s[k] === 'number').length;
+      return hero('junk', h('div', {}, h('h1', {}, 'Đang xem máy có gì dọn được'), h('p', {}, 'Bạn cứ dùng máy bình thường. Chưa có gì bị xóa.')), h('div', { className: 'load' }, h('i', { style: `width:${12 + d * 30}%` })), box(L.map(([k, t]) => h('div', { className: 'r' }, name(t, typeof s[k] === 'number' ? size(s[k]) : s[k] ? 'Đang tìm' : 'Chờ tới lượt'), typeof s[k] === 'number' ? tag('Xong', 'g') : s[k] ? tag('Đang làm') : null))), h('div', { className: 'now', 'data-k': 'care' }, st.now.care || ''), btn('Dừng', () => dd.cancel('scanCare'))); }
+    if (st.after) { const r = st.after; return pg(h('div', { className: 'banner ok' }, h('div', {}, h('h1', {}, r.done.length ? `Đã chuyển ${size(r.bytes)} vào Thùng rác` : 'Chưa dọn được mục nào'), h('p', {}, st.emptied ? 'Thùng rác đã được dọn.' : r.done.length ? 'Ổ đĩa trống thêm sau khi bạn dọn Thùng rác.' : 'Các mục vẫn nằm nguyên chỗ cũ.'), h('div', { className: 'rowb' }, r.done.length > 0 && !st.emptied && btn('Dọn Thùng rác…', emptyTrash, 'pri'), btn(st.care?.groups.length ? 'Xem phần còn lại' : 'Xong', () => { st.after = null; render(); }))), art('broom')), failed(r)); }
+    const o = st.home;
+    if (!st.care) return hero('broom', errBox('care'), h('div', {}, h('h1', {}, 'Dọn máy trong một lần quét'), h('p', {}, 'Dọn Dẹp tìm tệp thừa rồi đưa bạn xem. Không có gì bị xóa khi bạn chưa bấm dọn.')), btn('Quét máy', () => scan('care'), 'pri big'), o && h('div', { className: 'sm' }, `Ổ đĩa còn trống ${size(o.disk.free)} trên ${size(o.disk.total)}.`, o.last ? ` Lần dọn gần nhất: ${ago(o.last.at)}.` : ''));
+    const G = st.care.groups, all = G.flatMap((g) => g.items), pick = all.filter((i) => st.sel.care.has(i.id));
+    const run = async () => { const r = await trash('care', pick, dd.careRun); if (!r) return; st.res.care = null; st.emptied = false; drop('care', new Set(r.done)); st.after = r; st.group = null; go(); };
+    const g = G.find((x) => x.id === st.group);
+    if (g) { const c = g.items.filter((i) => st.sel.care.has(i.id));
+      return [pg(h('div', {}, btn('‹ Quay lại kết quả', () => { st.group = null; render(); }, 'link')), head(g.name, g.why, tag(g.level === 'safe' ? 'An toàn' : 'Nên xem', g.level === 'safe' ? 'g' : 'y')),
+        g.id === 'dupes' && h('div', {}, btn('Chọn các bản thừa', () => { g.items.forEach((i) => (i.keep ? st.sel.care.delete(i.id) : st.sel.care.add(i.id))); render(); })),
+        box(g.items.slice(0, 400).map((i) => row('care', i, i.owner ? `${i.dir}/${i.name}` : null, i.running && tag('Đang mở', 'y'), i.keep && tag('Giữ', 'g')))), g.items.some((i) => i.running) && h('div', { className: 'sm' }, 'Ứng dụng đang mở không được chọn sẵn. Hãy thoát nó trước nếu muốn dọn.')), foot(sum(c), c.length, btn('Xong', () => { st.group = null; render(); }, 'pri'), 'mục đã chọn')]; }
+    const safe = sum(G.filter((x) => x.level === 'safe').flatMap((x) => x.items).filter((i) => i.on)), rev = sum(G.filter((x) => x.level !== 'safe').flatMap(real));
+    const line = (x) => h('div', { className: 'r' }, h('label', {}, check('care', (x.id === 'dupes' ? real(x) : x.items).map((i) => i.id), x.name), name(x.name, x.why)), h('span', { className: 'sz' }, size(sum(real(x)))), btn('Xem', () => { st.group = x.id; render(); }, 'link', { 'aria-label': 'Xem ' + x.name }));
+    const S1 = G.filter((x) => x.level === 'safe'), S2 = G.filter((x) => x.level !== 'safe');
+    if (!G.length) return hero('broom', h('h1', {}, 'Máy đang gọn'), h('p', {}, 'Không còn gì đáng dọn lúc này.'), btn('Quét lại', () => scan('care')));
+    return [pg(h('div', { className: 'banner' }, h('div', {}, h('h1', {}, safe ? `Có thể dọn ngay ${size(safe)}` : 'Không còn rác an toàn để dọn'), rev > 0 && h('p', {}, `${safe ? 'Thêm ' : 'Còn '}${size(rev)} nữa nếu bạn xem qua vài mục bên dưới.`)), art('broom')),
+      S1.length > 0 && h('div', { className: 'sec' }, h('h2', { className: 'g' }, 'An toàn, đã chọn sẵn'), box(S1.map(line))), S2.length > 0 && h('div', { className: 'sec' }, h('h2', { className: 'y' }, 'Nên xem trước khi dọn'), box(S2.map(line)))),
+    h('div', { className: 'foot' }, h('div', {}, h('b', {}, size(sum(pick))), ' đã chọn, sẽ vào Thùng rác'), btn('Quét lại', () => scan('care')), btn(pick.length ? `Dọn ${size(sum(pick))}` : 'Dọn', run, 'pri', { disabled: !pick.length }))];
   },
   apps() {
-    if (st.busy.apps || !st.apps) return st.err ? intro('apps', [errBox(), btn('Quét lại', () => scan('apps'))]) : busy('apps', 'Đang đọc danh sách ứng dụng');
-    const box = h('div', { className: 'set' }); const draw = () => box.replaceChildren(...st.apps.filter((a) => a.name.toLowerCase().includes(st.f.q.toLowerCase())).map((a) => h('div', { className: 'it flat' }, a.ico ? h('img', { className: 'ico', src: a.ico, alt: '', id: 'i' + a.id, style: 'background:none' }) : h('div', { className: 'ico', id: 'i' + a.id }), h('div', { className: 'nm' }, h('div', {}, a.name), h('small', {}, [a.version && 'Phiên bản ' + a.version, a.store && 'App Store'].filter(Boolean).join(' · '))), a.running && h('span', { className: 'tag' }, 'đang mở'), h('span', { className: 'sz' }, size(a.size)), btn('Gỡ…', () => uninstall(a), '', { 'aria-label': 'Gỡ ' + a.name })))); draw();
-    return [head('Gỡ ứng dụng', `${num(st.apps.length)} ứng dụng, ${size(sum(st.apps))}. Ứng dụng của macOS không hiện ở đây.`, btn('Quét lại', () => scan('apps'))), h('div', { className: 'tools' }, h('input', { type: 'search', placeholder: 'Tìm ứng dụng', 'aria-label': 'Tìm ứng dụng', value: st.f.q, oninput: (e) => { st.f.q = e.target.value; draw(); } })), h('div', { className: 'body' }, result('apps'), box)];
+    const tabs = seg(st.tabA, [['apps', st.apps ? `Đã cài, ${num(st.apps.length)}` : 'Đã cài'], ['orphans', st.orphans ? `Sót lại sau khi gỡ, ${num(st.orphans.length)}` : 'Sót lại sau khi gỡ']], (t) => { st.tabA = t; render(); if (t === 'orphans' && !st.orphans && !st.busy.orphans) scan('orphans'); });
+    if (st.tabA === 'orphans') {
+      if (st.busy.orphans || !st.orphans) return st.err.orphans ? pg(tabs, errBox('orphans'), btn('Thử lại', () => scan('orphans'))) : working('orphans', 'Đang tìm dữ liệu sót lại', 'apps');
+      const l = st.orphans.flatMap((g) => g.items), c = l.filter((i) => st.sel.orphans.has(i.id));
+      return [pg(head('Gỡ ứng dụng', 'Dữ liệu của những ứng dụng không còn trên máy. Không có gì được chọn sẵn.', btn('Quét lại', () => scan('orphans'))), tabs, result('orphans'),
+        l.length ? box(st.orphans.map((g) => [h('div', { className: 'r' }, h('label', {}, check('orphans', g.items.map((i) => i.id), g.name), name(g.name, `${g.bid}, đổi lần cuối ${ago(g.last)}`, true)), h('span', { className: 'sz' }, size(g.size)), btn(st.open[g.bid] ? 'Ẩn' : 'Xem', () => { st.open[g.bid] = !st.open[g.bid]; render(); }, 'link')), st.open[g.bid] && g.items.map((i) => row('orphans', i))])) : h('div', { className: 'note' }, art('apps'), h('div', {}, h('b', {}, 'Không thấy dữ liệu sót nào chắc chắn'), h('div', { className: 'sm' }, 'Dọn Dẹp chỉ liệt kê khi trên máy không còn ứng dụng nào cùng hãng và dữ liệu đã nằm yên hơn 30 ngày.')))),
+      foot(sum(c), c.length, btn('Chuyển vào Thùng rác', async () => { const r = await trash('orphans', c, dd.orphansTrash, 'apps'); if (r) { drop('orphans', new Set(r.done)); render(); } }, 'pri', { disabled: !c.length }))];
+    }
+    if (st.busy.apps || !st.apps) return st.err.apps ? pg(errBox('apps'), btn('Thử lại', () => scan('apps'))) : working('apps', 'Đang đọc danh sách ứng dụng', 'apps');
+    const used = (a) => (a.running ? 'Đang mở' : a.used ? 'Mở ' + ago(a.used) : 'Chưa rõ lần mở cuối');
+    const list = h('div', { className: 'box scr' }), draw = () => list.replaceChildren(...st.apps.filter((a) => a.name.toLowerCase().includes(st.f.q.toLowerCase())).sort((a, b) => (st.f.asort === 'size' ? b.size - a.size : st.f.asort === 'old' ? (a.used || 1e15) - (b.used || 1e15) : a.name.localeCompare(b.name, 'vi'))).map((a) => h('button', { className: 'r' + (st.app?.id === a.id ? ' sel' : ''), 'aria-label': 'Chọn ' + a.name, onclick: () => choose(a) }, ico(a), name(a.name, used(a)), h('span', { className: 'sz' }, size(a.size))))); draw();
+    return h('div', { className: 'pg fix' }, head('Gỡ ứng dụng', 'Kèm dữ liệu ứng dụng để lại. Ứng dụng của macOS không hiện ở đây.', btn('Quét lại', () => scan('apps'))), tabs, result('apps'),
+      h('div', { className: 'split grow' }, h('div', { className: 'lft' }, h('div', { className: 'tools', style: 'flex-wrap:nowrap' }, h('input', { type: 'search', placeholder: 'Tìm ứng dụng', 'aria-label': 'Tìm ứng dụng', value: st.f.q, oninput: (e) => { st.f.q = e.target.value; draw(); } }), sel(st.f.asort, [['name', 'Theo tên'], ['old', 'Lâu chưa mở'], ['size', 'Nặng nhất']], (v) => { st.f.asort = v; draw(); }, 'Sắp xếp')), list), panel(used)));
+  },
+  files() {
+    const k = st.tabF, tabs = seg(k, [['large', 'Tệp lớn'], ['dupes', 'Tệp trùng']], (t) => { st.tabF = t; render(); });
+    if (st.busy[k]) return working(k, k === 'large' ? 'Đang tìm tệp lớn' : 'Đang so nội dung tệp', k);
+    if (!st[k]) return h('div', { className: 'pg fix' }, head('Tệp lớn và trùng', 'Không có gì được chọn sẵn, vì đây là tệp của bạn.'), tabs, errBox(k), h('div', { className: 'hero grow' }, h('div', {}, h('div', {}, h('h1', {}, k === 'large' ? 'Tệp nào đang chiếm chỗ?' : 'Tìm các bản giống hệt nhau'), h('p', {}, k === 'large' ? 'Quét thư mục cá nhân, trừ thư viện Ảnh. macOS có thể hỏi quyền đọc Tải về, Tài liệu và Màn hình nền.' : 'So toàn bộ nội dung các tệp từ 1 MB, không chỉ so tên. Mỗi nhóm luôn giữ lại một bản.')), h('div', { className: 'tools' }, btn('Quét', () => scan(k), 'pri big'), where(k))), art(k)));
+    if (k === 'dupes') { const g = st.dupes, c = g.flat().filter((i) => st.sel.dupes.has(i.id));
+      return [pg(head('Tệp lớn và trùng', g.length ? `${num(g.length)} nhóm trùng, bớt được khoảng ${size(g.reduce((a, x) => a + sum(x.slice(1)), 0))}.` : 'Các tệp từ 1 MB đều khác nhau.', where(k), btn('Quét lại', () => scan(k))), tabs, errBox(k), result(k), g.length > 0 && h('div', { className: 'tools' }, btn('Chọn các bản thừa', () => { st.sel.dupes = new Set(g.flatMap((x) => x.slice(1)).map((i) => i.id)); render(); }), btn('Bỏ chọn', () => { st.sel.dupes.clear(); render(); })),
+        g.slice(0, st.lim.dupes).map((x) => h('div', { className: 'sec' }, x.every((i) => st.sel.dupes.has(i.id)) && h('span', { className: 'warn' }, 'Hãy chừa lại ít nhất một bản'), box(x.map((i, n) => row('dupes', i, null, n === 0 && tag('Nên giữ', 'g')))))), more('dupes', g.length)), foot(sum(c), c.length, btn('Chuyển vào Thùng rác', async () => { const r = await trash('dupes', c, dd.dupesTrash, 'dupes'); if (r) { drop('dupes', new Set(r.done)); render(); } }, 'pri', { disabled: !c.length }))]; }
+    const f = st.f, l = st.large.filter((i) => !f.type || i.type === f.type).sort((a, b) => (f.sort === 'old' ? a.used - b.used : b.size - a.size)); st.sel.large = new Set(l.filter((i) => st.sel.large.has(i.id)).map((i) => i.id)); const c = l.filter((i) => st.sel.large.has(i.id));
+    return [pg(head('Tệp lớn và trùng', `${num(l.length)} tệp, tổng ${size(sum(l))}. Không có gì được chọn sẵn.`, where(k), btn('Quét lại', () => scan(k))), tabs, errBox(k), result(k),
+      h('div', { className: 'tools' }, sel(f.min, [[5e7, 'Từ 50 MB'], [1e8, 'Từ 100 MB'], [5e8, 'Từ 500 MB'], [1e9, 'Từ 1 GB']], (v) => { f.min = +v; scan('large'); }, 'Dung lượng'), sel(f.type, [['', 'Mọi loại'], ['video', 'Video'], ['image', 'Ảnh'], ['audio', 'Âm thanh'], ['archive', 'Tệp nén, bộ cài'], ['doc', 'Tài liệu'], ['project', 'Dự án, máy ảo'], ['other', 'Khác']], (v) => { f.type = v; render(); }, 'Loại tệp'), sel(f.sort, [['size', 'Nặng nhất trước'], ['old', 'Lâu chưa mở trước']], (v) => { f.sort = v; render(); }, 'Sắp xếp')),
+      l.length ? box(l.slice(0, st.lim.large).map((i) => row('large', i, `${i.dir}, mở ${ago(i.used)}`))) : h('div', { className: 'note' }, h('div', {}, h('b', {}, 'Không có tệp nào khớp'), h('div', { className: 'sm' }, 'Thử hạ mức dung lượng hoặc đổi loại tệp.'))), more('large', l.length)), foot(sum(c), c.length, btn('Chuyển vào Thùng rác', async () => { const r = await trash('large', c, dd.largeTrash, 'large'); if (r) { drop('large', new Set(r.done)); render(); } }, 'pri', { disabled: !c.length }))];
+  },
+  map() {
+    if (st.busy.map) return working('map', 'Đang đo từng thư mục', 'large');
+    if (!st.map) return hero('large', errBox('map'), h('div', {}, h('h1', {}, 'Dung lượng nằm ở đâu?'), h('p', {}, 'Vẽ ổ đĩa thành các ô to nhỏ theo dung lượng. Bấm vào ô để đi vào bên trong.')), btn('Vẽ bản đồ', () => scan('map'), 'pri big'));
+    const n = st.node; return h('div', { className: 'pg fix' }, head(st.trail.length ? `${n.name}, ${size(n.size)}` : `${size(n.size)} đang dùng nằm ở đâu`, n.path || (st.trail.length ? null : 'Bấm vào một ô để đi vào bên trong.'), btn('Quét lại', () => scan('map'))), result('map'),
+      h('div', { className: 'crumbs', 'aria-label': 'Vị trí' }, st.crumbs.map((c, i) => [i > 0 && h('span', { className: 'sm' }, '›'), i === st.crumbs.length - 1 ? h('b', {}, c) : btn(c, () => dive(st.trail.slice(0, i), st.crumbs.slice(0, i + 1)), 'link')]), !st.trail.length && h('span', { className: 'sm' }, `Còn trống ${size(st.map.disk.free)} trên ${size(st.map.disk.total)}${st.map.full ? '' : '. Mail, Tin nhắn và dữ liệu riêng của app chưa được đo.'}`)), h('div', { className: 'map grow', id: 'map' }));
+  },
+  start() {
+    const s = st.start; if (!s) return pg(head('Mở cùng máy', 'Đang đọc…')); const L = st.login;
+    const flip = (i) => async (e) => { e.target.disabled = true; const r = await dd.startupSet(i.id, e.target.checked); if (r.reload || r.ok) { if (i.kind === 'login') st.login = await dd.loginItems(); else st.start = await dd.startup(); } st.err.start = r.ok ? null : `macOS không cho Dọn Dẹp đổi “${i.name}”. Hãy đổi trong Cài đặt hệ thống.`; render(); };
+    const line = (i, d) => h('label', { className: 'r' }, h('div', { className: 'ico' }, i.name[0]), name(i.name, d, true), i.broken && tag('Hỏng', 'y'), h('input', { type: 'checkbox', className: 'sw', role: 'switch', checked: i.on, 'aria-label': i.name, onchange: flip(i) })); const on = s.items.filter((i) => i.on).length;
+    return pg(head('Mở cùng máy', 'Tắt bớt để máy khởi động nhanh hơn. Tắt không xóa ứng dụng, bật lại lúc nào cũng được.'), errBox('start'),
+      h('div', { className: 'sec' }, h('h2', {}, `Chạy nền, ${num(on)} mục đang bật`), s.items.length ? box(s.items.map((i) => line(i, i.broken ? 'Chương trình này không còn trên máy' : i.label))) : h('div', { className: 'note' }, 'Không có mục chạy nền nào của ứng dụng bạn cài.')),
+      h('div', { className: 'sec' }, h('h2', {}, 'Mở cửa sổ khi đăng nhập'), !L ? box(h('div', { className: 'r' }, name('Đọc danh sách từ macOS', 'macOS sẽ hỏi cho phép Dọn Dẹp dùng System Events.'), btn('Đọc danh sách', async () => { st.login = await dd.loginItems(); render(); }))) : L.denied ? box(h('div', { className: 'r' }, name('Chưa được phép', 'Bật Dọn Dẹp trong Quyền riêng tư & Bảo mật, mục Tự động hóa.'), btn('Thử lại', async () => { st.login = await dd.loginItems(); render(); }))) : L.items.length ? box(L.items.map((i) => line(i, i.path))) : h('div', { className: 'note' }, 'Không có ứng dụng nào.')),
+      h('div', { className: 'sec' }, h('h2', {}, 'Do hệ thống quản lý'), box(h('div', { className: 'r' }, name(`${num(s.system)} mục cài cho mọi người dùng`, 'Chỉ đổi được trong Cài đặt hệ thống của macOS.'), btn('Mở Cài đặt hệ thống', () => dd.openLogin())))));
+  },
+  hist() {
+    const l = st.hist; if (!l) return pg(head('Lịch sử dọn'));
+    return pg(head('Lịch sử dọn', 'Ghi lại từng tệp từng nằm ở đâu, để bạn kéo về đúng chỗ nếu cần. Chỉ lưu trên máy này.', l.length > 0 && btn('Xóa lịch sử', async () => { if (await modal('Xóa lịch sử dọn?', 'Chỉ xóa phần ghi chép, không động tới tệp nào.', null, 'Xóa lịch sử', null)) { await dd.historyClear(); go(); } })),
+      box(h('div', { className: 'r' }, name('Thùng rác', st.trash == null ? 'Có thể còn tệp bạn vừa dọn.' : st.trash ? `Đang giữ ${size(st.trash)}.` : 'Đang trống.'), btn('Mở Thùng rác', () => dd.openTrash()), btn('Dọn Thùng rác…', emptyTrash, '', { disabled: st.trash === 0 }))),
+      l.length ? box(l.map((x, n) => h('div', { className: 'r' }, name(x.tool, `${new Date(x.at).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}, ${num(x.count)} mục`), h('span', { className: 'sz' }, size(x.bytes)), btn('Xem gồm những gì', async () => { const it = await dd.historyItems(n); modal(x.tool, `${num(x.count)} mục, ${size(x.bytes)}. Muốn lấy lại, mở Thùng rác rồi kéo tệp về thư mục ghi bên dưới.`, box(it.map((i) => h('div', { className: 'r' }, name(i.name, i.from, true), h('span', { className: 'sz' }, size(i.size))))), null, null); }, 'link')))) : h('div', { className: 'note' }, 'Chưa dọn lần nào.'));
   },
   set() {
-    const s = st.set; if (!s) return h('div', { className: 'body' });
-    const t = (k, i, a, b) => h('label', { className: 'rowline' }, h('div', { className: 'chip' }, ic(i)), h('div', { className: 't' }, h('h2', {}, a), h('p', {}, b)), h('input', { type: 'checkbox', className: 'sw', role: 'switch', checked: s[k], onchange: async (e) => { st.set = await dd.setSetting(k, e.target.checked); render(); } }));
-    return [head('Cài đặt', null), h('div', { className: 'body' },
-      h('div', { className: 'set' }, t('login', 'bolt', 'Mở cùng máy', 'Chạy ẩn trên thanh menu khi bạn đăng nhập.'), t('menuText', 'menu', 'Hiện % CPU trên thanh menu', 'Tắt đi thì chỉ còn biểu tượng cây chổi.'), t('alerts', 'bell', 'Cảnh báo', 'Báo khi ổ đĩa còn dưới 10 GB hoặc bộ nhớ quá tải.'), t('dark', 'moon', 'Đổi màu theo macOS', 'Bật thì giao diện tối theo máy. Tắt thì luôn sáng.')),
-      h('div', { className: 'set' }, h('div', { className: 'rowline' }, h('div', { className: 'chip' }, ic('lock')), h('div', { className: 't' }, h('h2', {}, 'Quyền truy cập toàn bộ ổ đĩa'), h('p', {}, s.full ? 'Đã cấp.' : 'Chưa cấp. Bật xong hãy mở lại ứng dụng.')), btn('Mở Cài đặt', () => dd.openPrivacy()), !s.full && btn('Mở lại', () => dd.relaunch()))),
-      h('p', {}, `Dọn Dẹp ${s.version}. Không kết nối mạng, không thu thập dữ liệu.`))];
+    const s = st.set; if (!s) return pg(head('Cài đặt'));
+    const t = (k, a, b) => h('label', { className: 'r' }, name(a, b), h('input', { type: 'checkbox', className: 'sw', role: 'switch', checked: s[k], 'aria-label': a, onchange: async (e) => { st.set = await dd.setSetting(k, e.target.checked); render(); } })), u = s.update;
+    const act = async (f) => { st.err.up = null; try { await f(); } catch (e) { st.err.up = String(e.message || e).replace(/^.*?Error: /, ''); } st.up = st.up === 'ready' ? 'ready' : null; st.set = await dd.settings(); st.home = await dd.home(); render(); };
+    return pg(head('Cài đặt', 'Mọi việc dọn dẹp diễn ra ngay trên máy bạn.'),
+      h('div', { className: 'card', id: 'up' }, h('div', { className: 't' }, h('div', {}, h('h2', {}, u ? `Có bản mới ${u.version}` : 'Cập nhật'), h('p', {}, u ? `Bạn đang dùng ${s.version}. Tải về khoảng ${size(u.size)}.` : `Bạn đang dùng Dọn Dẹp ${s.version}.${s.lastCheck ? ` Kiểm tra lần cuối ${ago(s.lastCheck)}, chưa có bản mới.` : ''}`)), u ? tag('Bản mới', 'g') : btn(st.up === 'check' ? 'Đang kiểm tra…' : 'Kiểm tra bản mới', () => { st.up = 'check'; render(); act(() => dd.updateCheck()); }, '', { disabled: st.up === 'check' })),
+        u && u.notes.length > 0 && h('ul', {}, u.notes.map((n) => h('li', {}, n))), errBox('up'),
+        u && (st.up === 'get' ? h('div', { className: 'load', role: 'progressbar', 'aria-label': 'Đang tải' }, h('i', { id: 'upbar', style: `width:${st.pct || 0}%` })) : st.up === 'ready' ? [h('div', {}, 'Đã tải xong và khớp mã kiểm tra. Khi bộ cài mở ra, kéo cây chổi vào Ứng dụng và chọn Thay thế.'), h('div', { className: 'b' }, btn('Mở bộ cài và thoát', async () => { if (!await dd.updateOpen()) { st.up = null; st.err.up = 'Không mở được bộ cài. Hãy tải lại.'; render(); } }, 'pri'))] : h('div', { className: 'b' }, btn('Tải bản ' + u.version, () => { st.up = 'get'; st.pct = 0; render(); act(async () => { try { await dd.updateGet(); st.up = 'ready'; } catch (e) { st.up = null; throw e; } }); }, 'pri'))),
+        h('label', { className: 't' }, h('div', { className: 'sm' }, 'Tự kiểm tra mỗi ngày. Dọn Dẹp chỉ kết nối tới GitHub cho việc này và không gửi dữ liệu của bạn.'), h('input', { type: 'checkbox', className: 'sw', role: 'switch', checked: s.autoUpdate, 'aria-label': 'Tự kiểm tra bản mới', onchange: async (e) => { st.set = await dd.setSetting('autoUpdate', e.target.checked); render(); } }))),
+      box(t('login', 'Mở cùng máy', 'Chạy ẩn trên thanh menu'), t('menuText', 'Hiện % CPU trên thanh menu', 'Tắt thì chỉ còn biểu tượng cây chổi'), t('alerts', 'Cảnh báo', 'Khi ổ đĩa còn dưới 10 GB hoặc bộ nhớ quá tải'), t('dark', 'Đổi màu theo macOS', 'Tắt thì luôn sáng'), h('div', { className: 'r' }, name('Danh sách bỏ qua', s.ignored ? `${num(s.ignored)} mục không bao giờ hiện khi quét` : 'Chưa có mục nào'), btn('Xem và sửa', ignoreBox, '', { disabled: !s.ignored }))),
+      h('div', { className: 'card' }, h('div', { className: 't' }, h('div', {}, h('h2', {}, 'Quyền toàn ổ đĩa, không bắt buộc'), h('p', {}, 'Chỉ cần nếu bạn muốn dọn đính kèm Mail, bản sao lưu iPhone và cache của app App Store.')), tag(s.full ? 'Đã bật' : 'Chưa bật', s.full ? 'g' : '')), !s.full && [h('ol', {}, h('li', {}, 'Bấm nút dưới đây, rồi bấm dấu + và chọn Dọn Dẹp.'), h('li', {}, 'Nếu macOS hỏi, chọn ', h('b', {}, 'Bỏ qua các biện pháp bảo vệ hệ thống'), ' để cấp toàn bộ. Chọn thư mục thì chỉ cấp một phần.'), h('li', {}, 'Mở lại Dọn Dẹp.')), h('div', { className: 'warn' }, 'Quyền này cho app đọc mọi tệp trên máy, kể cả tin nhắn và email. Không bật thì các phần khác vẫn chạy.'), h('div', { className: 'b' }, btn('Mở Cài đặt hệ thống', () => dd.openPrivacy()), btn('Mở lại Dọn Dẹp', () => dd.relaunch()))]));
   },
 };
-async function uninstall(a) {
-  const l = await dd.leftovers(a.id); if (!l) return; const sel = new Set(l.items.filter((i) => i.on).map((i) => i.id));
-  const tot = h('b', {}, ''); const up = () => { tot.textContent = size(a.size + sum(l.items.filter((i) => sel.has(i.id)))); }; up();
-  const ok = await modal(`Gỡ ${a.name}?`, l.shared ? 'Có một bản cài khác dùng chung dữ liệu, nên chỉ ứng dụng được chuyển vào Thùng rác.' : 'Ứng dụng và các mục đã chọn sẽ vào Thùng rác.',
-    [l.items.map((i) => h('div', { className: 'it flat' }, h('label', {}, h('input', { type: 'checkbox', checked: sel.has(i.id), onchange: (e) => { e.target.checked ? sel.add(i.id) : sel.delete(i.id); up(); } }), h('div', { className: 'nm' }, h('div', {}, i.name), h('small', {}, i.where + (i.match === 'name' ? ' · chỉ trùng tên, hãy kiểm tra' : '')))), h('span', { className: 'sz' }, size(i.size)))), h('p', {}, 'Tổng cộng ', tot)], null, 'Gỡ ứng dụng', 'apps');
-  if (!ok) return; const r = await dd.uninstall(a.id, [...sel]); if (r) { drop('apps', r); render(); }
+async function ignoreBox() { const wrap = h('div', {}), draw = (l) => wrap.replaceChildren(l.length ? box(l.map((i) => h('div', { className: 'r' }, name(i.name, i.dir, true), btn('Bỏ khỏi danh sách', async () => draw(await dd.ignoreRemove(i.n)), 'link')))) : h('div', { className: 'note' }, 'Danh sách trống.')); draw(await dd.ignoreList()); await modal('Danh sách bỏ qua', 'Các mục này không hiện trong lần quét sau.', wrap, null, null); go(); }
+
+/* ---------- Gỡ ứng dụng ---------- */
+async function choose(a) { st.app = { ...a, left: null, on: new Set() }; render(); const l = await dd.leftovers(a.id); if (!l || st.app?.id !== a.id) return; st.app.left = l; st.app.on = new Set(l.items.filter((i) => i.on).map((i) => i.id)); render(); }
+function panel(used) {
+  const a = st.app; if (!a) return h('div', { className: 'panel' }, art('apps'), h('div', { className: 'sm' }, 'Chọn một ứng dụng để xem nó để lại những gì.'));
+  const live = st.apps.find((x) => x.id === a.id) || a, L = a.left?.items || [], W = L.filter((i) => i.work), C = L.filter((i) => !i.work), on = L.filter((i) => a.on.has(i.id));
+  const grp = (t, d, l) => { if (!l.length) return null; const n = l.filter((i) => a.on.has(i.id)).length; return [h('div', { className: 'r' }, h('label', {}, h('input', { type: 'checkbox', checked: n === l.length, indeterminate: n > 0 && n < l.length, 'aria-label': t, onchange: (e) => { l.forEach((i) => (e.target.checked ? a.on.add(i.id) : a.on.delete(i.id))); render(); } }), name(t, d)), h('span', { className: 'sz' }, size(sum(l))), btn(st.open[t] ? 'Ẩn' : 'Xem', () => { st.open[t] = !st.open[t]; render(); }, 'link', { 'aria-label': 'Xem ' + t })), st.open[t] && l.map((i) => h('div', { className: 'r' }, h('label', {}, h('input', { type: 'checkbox', checked: a.on.has(i.id), 'aria-label': i.name, onchange: (e) => { e.target.checked ? a.on.add(i.id) : a.on.delete(i.id); render(); } }), name(i.name, i.where + (i.match === 'name' ? ', chỉ trùng tên' : ''), true)), h('span', { className: 'sz' }, size(i.size))))]; };
+  return h('div', { className: 'panel' }, h('div', { className: 'who' }, ico(live), h('div', {}, a.name, h('small', {}, [a.version && 'Phiên bản ' + a.version, used(a)].filter(Boolean).join(', ')))),
+    box(h('div', { className: 'r' }, name('Ứng dụng', a.store ? 'Cài từ App Store' : 'Trong thư mục Ứng dụng'), h('span', { className: 'sz' }, size(a.size))), grp('Dữ liệu làm việc', 'Có thể chứa dự án của bạn', W), grp('Cache và cài đặt', `${num(C.length)} mục`, C)),
+    !a.left && h('div', { className: 'sm' }, 'Đang tìm dữ liệu đi kèm…'), a.left?.shared && h('div', { className: 'warn' }, 'Có một bản cài khác dùng chung dữ liệu, nên chỉ gỡ ứng dụng.'), W.some((i) => !a.on.has(i.id)) && h('div', { className: 'warn' }, 'Dữ liệu làm việc chưa được chọn hết. Hãy xem trước khi xóa.'), a.running && h('div', { className: 'warn' }, 'Ứng dụng đang mở. Hãy thoát nó trước khi gỡ.'),
+    btn(`Gỡ và lấy lại ${size(a.size + sum(on))}`, async () => { if (!await modal(`Gỡ ${a.name}?`, `Ứng dụng và ${num(on.length)} mục đi kèm sẽ vào Thùng rác.`, on.length ? preview(on) : null, 'Gỡ ứng dụng', 'apps')) return; const r = await dd.uninstall(a.id, on.map((i) => i.id)); if (!r) return; st.res.apps = r; if (r.done.includes(a.id)) { drop('apps', new Set([a.id])); st.app = null; } render(); }, 'pri', { disabled: !a.left || a.running }));
 }
+
+/* ---------- Bản đồ ---------- */
+async function dive(trail, crumbs) { const n = await dd.mapOpen(trail); if (!n) return; st.trail = trail; st.crumbs = crumbs; st.node = n; render(); }
+/** Xếp ô theo kiểu "squarified": các ô gần vuông, diện tích đúng theo dung lượng. */
+function squarify(v, x, y, w, hh) {
+  const out = [], tot = v.reduce((a, i) => a + i.size, 0); if (!tot) return out; const k = w * hh / tot, l = v.map((i) => ({ i, a: i.size * k })); let p = 0;
+  while (p < l.length) { const s = Math.min(w, hh); let r = [], ra = 0, best = Infinity; while (p < l.length) { const a = ra + l[p].a, mx = Math.max(...r.map((q) => q.a), l[p].a), mn = Math.min(...r.map((q) => q.a), l[p].a), q = Math.max(s * s * mx / (a * a), a * a / (s * s * mn)); if (q > best) break; best = q; r.push(l[p]); ra = a; p++; }
+    const t = ra / s; let o = 0; for (const q of r) { const d = q.a / t; out.push(w >= hh ? [q.i, x, y + o, t, d] : [q.i, x + o, y, d, t]); o += d; } if (w >= hh) { x += t; w -= t; } else { y += t; hh -= t; } } return out;
+}
+function drawMap() {
+  const m = $('#map'); if (!m) return; const W = m.clientWidth, H = m.clientHeight, n = st.node, tone = 'abcdef'; if (!W || !H) return;
+  const v = n.kids.map((k) => ({ ...k })); if (n.rest > n.size * 0.004) v.push({ name: 'Các mục nhỏ khác', size: n.rest, tone: 'z', sys: true }); v.sort((a, b) => b.size - a.size);
+  if (!v.length) return m.replaceChildren(h('div', { className: 'note' }, 'Không có tệp nào đủ lớn để vẽ.'));
+  m.replaceChildren(...squarify(v, 0, 0, W, H).map(([k, x, y, w, hh], q) => { const small = w < 90 || hh < 58, none = w < 44 || hh < 24, t = k.tone || tone[(st.trail.length + q) % 6];
+    return h('button', { className: 't' + t + (small ? ' tiny' : ''), disabled: !!k.sys || (!k.open && !k.leaf), title: `${k.name}, ${size(k.size)}`, 'aria-label': `${k.name}, ${size(k.size)}`, style: `left:${x}px;top:${y}px;width:${Math.max(0, w - 6)}px;height:${Math.max(0, hh - 6)}px;padding:${none ? 0 : ''}`, onclick: () => (k.open ? dive([...st.trail, k.i], [...st.crumbs, k.name]) : leafBox(k)) }, !none && [h('span', { className: 'n', style: small ? 'white-space:nowrap' : '' }, k.name, !small && hh > 90 && k.sys && k.tone === 'z' && !st.trail.length && h('small', {}, 'Không đụng vào')), !(small && hh < 40) && h('span', { className: 's', style: small ? '' : `font-size:${Math.max(15, Math.min(34, Math.sqrt(w * hh) / 8))}px` }, size(k.size))]); }));
+}
+async function leafBox(k) {
+  const t = [...st.trail, k.i], show = btn('Hiện trong Finder', () => dd.mapReveal(t)); if (!await modal(k.name, `${size(k.size)}, trong ${st.node.path || st.node.name}.`, h('div', {}, show, !k.can && h('p', {}, 'Mục này nằm ngoài vùng Dọn Dẹp được phép xóa.')), k.can ? 'Chuyển vào Thùng rác' : null, 'large')) return;
+  const r = await dd.mapTrash(t); if (r) st.res.map = r; dive(st.trail, st.crumbs);
+}
+let rs; new ResizeObserver(() => { clearTimeout(rs); rs = setTimeout(() => st.page === 'map' && drawMap(), 60); }).observe(main);
+
 async function start() {
-  const s = await dd.settings(); go('home'); if (s.welcomed) return;
-  $('#nav').inert = true;
-  main.replaceChildren(intro('broom', [h('h1', {}, 'Chào mừng đến với Dọn Dẹp'), h('p', {}, 'Giữ máy Mac gọn và nhẹ, mọi việc diễn ra ngay trên máy bạn.'), points('Bạn duyệt trước, tệp vào Thùng rác chứ không mất ngay', 'Không kết nối mạng, không thu thập dữ liệu', 'Chỉ xin quyền khi một tính năng cần đến'), btn('Bắt đầu', async () => { $('#nav').inert = false; await dd.setSetting('welcomed', true); st.welcome = false; render(); }, 'pri big')]));
-  st.welcome = true;
+  const s = await dd.settings(); if (s.welcomed) return go('care'); st.welcome = true; $('#nav').inert = true; st.welcome = false; nav(); st.welcome = true;
+  main.replaceChildren(hero('broom', h('div', {}, h('h1', {}, 'Chào mừng đến với Dọn\u00a0Dẹp'), h('p', {}, 'Dọn máy gọn gàng mà không sợ xóa nhầm.')), box(['Bạn xem trước, tệp vào Thùng rác chứ không mất ngay', 'Dùng được ngay, chỉ hỏi quyền khi bạn cần thêm', 'Không gửi dữ liệu của bạn đi đâu'].map((t) => h('div', { className: 'r' }, ic('ok'), h('div', { className: 'nm' }, t)))), btn('Bắt đầu', async () => { $('#nav').inert = false; await dd.setSetting('welcomed', true); st.welcome = false; go('care'); }, 'pri big')));
 }
 start();
