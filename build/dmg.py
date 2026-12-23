@@ -3,7 +3,7 @@ import os, shutil, subprocess as sp, math, datetime, cairocffi as c
 from PIL import Image
 from ds_store import DSStore
 from mac_alias import Alias, VolumeInfo, TargetInfo
-T='/home/claude/dmgtool/src/b/'; V='Don Dep'; ST='/tmp/dmgroot'; IMG='/tmp/dondep.hfs'; OUT='dist/Don-Dep-3.1.dmg'
+T='/home/claude/dmgtool/src/b/'; V='Don Dep'; ST='/tmp/dmgroot'; IMG='/tmp/dondep.hfs'; OUT='dist/Don-Dep-4.0.dmg'
 W,H=660,420
 def bg(k):
     s=c.ImageSurface(c.FORMAT_RGB24,W*k,H*k); x=c.Context(s); x.scale(k,k)

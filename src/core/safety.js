@@ -27,6 +27,7 @@ function junkRoots(home) {
     mail: [path.join(L, 'Containers/com.apple.mail/Data/Library/Mail Downloads')],
     installers: [path.join(home, 'Downloads')],
     agents: [path.join(L, 'LaunchAgents')],
+    prefs: [path.join(L, 'Preferences')],
   };
 }
 
@@ -65,6 +66,7 @@ function check(item, { home, appDirs }) {
       if (!direct && !whole) bad('Ngoài vùng được dọn');
       if (item.cat === 'caches' && /^com\.apple\./i.test(path.basename(p))) bad('Cache của macOS được giữ nguyên');
       if (item.cat === 'installers' && !(st.isFile() && /\.(dmg|pkg|mpkg|iso|xip)$/i.test(p))) bad('Không phải tệp cài đặt');
+      if (item.cat === 'prefs' && !(st.isFile() && p.endsWith('.plist') && !/^com\.apple\./i.test(path.basename(p)))) bad('Không phải tệp cài đặt của ứng dụng');
       if (item.cat === 'agents' && !(st.isFile() && p.endsWith('.plist'))) bad('Không phải mục khởi động');
     }
   } else if (item.kind === 'app') {
@@ -81,6 +83,10 @@ function check(item, { home, appDirs }) {
     if (!allowedUserPath(p, home)) bad('Ngoài vùng tệp cá nhân');
     if (parent.split('/').some(isPackage)) bad('Nằm bên trong một gói dữ liệu');
     if (!(st.isFile() || (st.isDirectory() && UNIT_EXT.has(path.extname(p).toLowerCase())))) bad('Không phải tệp');
+  } else if (item.kind === 'privacy') {
+    if (!require('./privacy').allowed(p, home)) bad('Ngoài vùng dữ liệu duyệt web');
+  } else if (item.kind === 'model') {
+    if (!require('./extra').modelAllowed(p, home)) bad('Ngoài vùng chứa model');
   } else bad('Loại mục không xác định');
   return st;
 }

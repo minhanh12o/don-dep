@@ -13,7 +13,7 @@ const L = path.join(HOME, 'Library'), AGENTS = path.join(L, 'LaunchAgents');
 let win, pop, tray, quitting = false, seq = 0, groups = [], mapTree = null, found = null;
 const registry = new Map(), jobs = new Map();
 
-// Giao diện không được dùng mạng: tắt dịch vụ nền của Chromium, chặn mọi yêu cầu. Chỉ core/update.js nói chuyện với GitHub.
+// Giao diện không được dùng mạng: tắt dịch vụ nền của Chromium, chặn mọi yêu cầu. Chỉ core/update.js (GitHub) và core/appupdate.js (khi người dùng bấm kiểm tra) dùng mạng.
 for (const f of ['disable-background-networking', 'disable-component-update', 'disable-domain-reliability', 'no-pings']) app.commandLine.appendSwitch(f);
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -22,12 +22,12 @@ if (!app.requestSingleInstanceLock()) app.quit();
 const file = (n) => path.join(app.getPath('userData'), n);
 const load = (n, d) => { try { return JSON.parse(fs.readFileSync(file(n), 'utf8')); } catch { return d; } };
 const save = (n, v) => { try { fs.writeFileSync(file(n) + '.tmp', JSON.stringify(v)); fs.renameSync(file(n) + '.tmp', file(n)); } catch {} };
-let cfg = { menuText: true, alerts: true, dark: false, welcomed: false, autoUpdate: true, lastCheck: 0, offLogin: [] }, ignore = [], history = [];
+let cfg = { menuText: true, alerts: true, dark: false, welcomed: false, autoUpdate: true, lastCheck: 0, offLogin: [], careOff: ['updates'], fav: [], snooze: 0 }, ignore = [], history = [];
 const theme = () => { nativeTheme.themeSource = cfg.dark ? 'system' : 'light'; };
 const ignorePaths = () => ignore.map((i) => i.path);
-function record(tool, done) {
-  if (!done.length) return;
-  history.unshift({ at: Date.now(), tool, count: done.length, bytes: done.reduce((a, i) => a + (i.size || 0), 0), items: done.slice(0, 500).map((i) => ({ name: i.name, from: path.dirname(i.path).replace(HOME, '~'), size: i.size || 0 })) });
+function record(tool, done, failed = []) {
+  if (!done.length && !failed.length) return;
+  history.unshift({ failed: failed.slice(0, 200).map((f) => ({ name: f.name, why: f.why })), at: Date.now(), tool, count: done.length, bytes: done.reduce((a, i) => a + (i.size || 0), 0), items: done.slice(0, 500).map((i) => ({ name: i.name, from: path.dirname(i.path).replace(HOME, '~'), size: i.size || 0 })) });
   history = history.slice(0, 100); save('history.json', history);
 }
 const fullDisk = () => { if (DEV) return process.env.DD_FULL !== '0'; try { fs.closeSync(fs.openSync('/Library/Application Support/com.apple.TCC/TCC.db', 'r')); return true; } catch { return false; } };
@@ -61,7 +61,7 @@ async function toTrash(it) {
   }
 }
 function finish(tool, r) {
-  record(tool, r.done); r.done.forEach((i) => registry.delete(i.id));
+  record(tool, r.done, r.failed); r.done.forEach((i) => registry.delete(i.id));
   return { done: r.done.map((i) => i.id), bytes: r.done.reduce((a, i) => a + (i.size || 0), 0), failed: r.failed };
 }
 /** Ứng dụng nằm ngoài thư mục Ứng dụng cũng được tính là còn trên máy. */
@@ -105,6 +105,8 @@ async function speedScan() {
 }
 const TASKS = {
   dns: "/usr/bin/dscacheutil -flushcache; /usr/bin/killall -HUP mDNSResponder; echo ok",
+  purge: '/usr/sbin/purge && echo ok',
+  perms: `/usr/sbin/diskutil resetUserPermissions / ${process.getuid ? process.getuid() : 501} >/dev/null 2>&1 && echo ok`,
   spotlight: '/usr/bin/mdutil -E / >/dev/null 2>&1 && echo ok',
   snapshots: "for d in $(/usr/bin/tmutil listlocalsnapshotdates / | /usr/bin/grep -E '^[0-9]{4}-[0-9-]+$'); do /usr/bin/tmutil deletelocalsnapshots $d >/dev/null 2>&1; done; echo ok",
 };
@@ -123,13 +125,14 @@ const api = {
   openMonitor: async () => stats.sh('/usr/bin/open', ['-a', 'Activity Monitor']),
   snapshots: async () => (MAC ? (await stats.sh('/usr/bin/tmutil', ['listlocalsnapshotdates', '/'])).split('\n').filter((l) => /^\d{4}-[\d-]+$/.test(l.trim())).length : 3),
   maintain: async (e, t) => {
-    if (!Object.hasOwn(TASKS, t)) return { ok: false }; if (!MAC) return { ok: true };
-    const out = await stats.sh('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'do shell script (item 1 of argv) with administrator privileges', '-e', 'end run', TASKS[t]], 300000); return { ok: /ok/.test(out) };
+    if (!Object.hasOwn(TASKS, t)) return { ok: false }; if (!MAC) return { ok: true, before: 6e9, after: 5e9 };
+    const before = t === 'purge' ? (await stats.light()).mem.used : 0;
+    const out = await stats.sh('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'do shell script (item 1 of argv) with administrator privileges', '-e', 'end run', TASKS[t]], 300000); return { ok: /ok/.test(out), before, after: before ? (await stats.light()).mem.used : 0 };
   },
   /* Dọn nhanh */
   home: async () => ({ disk: stats.disk(HOME), full: fullDisk(), last: history[0] || null, update: found }),
   care: async (e) => {
-    const k = await knownApps(); const r = await run('scanCare', { home: HOME, appDirs: APP_DIRS, fullDisk: fullDisk(), ignore: ignorePaths(), ...k }, e.sender); if (!r) return null;
+    const k = await knownApps(); const r = await run('scanCare', { home: HOME, appDirs: APP_DIRS, fullDisk: fullDisk(), ignore: ignorePaths(), off: cfg.careOff, ...k }, e.sender); if (!r) return null;
     clear('care'); groups = [];
     const out = r.groups.map((g) => ({ ...g, items: g.items.map((i) => { const it = add(i, 'care'); if (g.id === 'dupes') (groups[i.g] ||= []).push(it); return pub(it); }) }));
     return { groups: out, full: fullDisk() };
@@ -137,7 +140,7 @@ const api = {
   careRun: async (e, ids) => {
     const all = pick(ids, 'care'), d = all.filter((i) => 'keep' in i), rest = all.filter((i) => !('keep' in i));
     const a = await R.trashMany(rest, ctx, toTrash), b = await R.trashDupes(d, groups.filter(Boolean), ctx, toTrash);
-    return finish('Dọn nhanh', { done: [...a.done, ...b.done], failed: [...a.failed, ...b.failed] });
+    return finish('Chăm sóc máy', { done: [...a.done, ...b.done], failed: [...a.failed, ...b.failed] });
   },
   /* Tệp */
   large: async (e, o = {}) => {
@@ -209,8 +212,8 @@ const api = {
   ignoreAdd: async (e, ids) => { for (const id of ids || []) { const i = registry.get(id); if (i?.path && !ignore.some((x) => x.path === i.path)) ignore.push({ path: i.path, name: i.name, at: Date.now() }); } save('ignore.json', ignore); return true; },
   ignoreList: async () => ignore.map((i, n) => ({ n, name: i.name, dir: path.dirname(i.path).replace(HOME, '~') })),
   ignoreRemove: async (e, n) => { ignore.splice(+n, 1); save('ignore.json', ignore); return api.ignoreList(); },
-  history: async () => history.map(({ items, ...h }) => h),
-  historyItems: async (e, n) => history[+n]?.items || [],
+  history: async () => history.map(({ items, failed, ...h }) => ({ ...h, bad: failed?.length || 0 })),
+  historyItems: async (e, n) => ({ items: history[+n]?.items || [], failed: history[+n]?.failed || [] }),
   historyClear: async () => { history = []; save('history.json', history); },
   trashSize: async () => (fullDisk() ? sizeOf(path.join(HOME, '.Trash')) : null),
   openTrash: async () => { if (DEV) return; if (fullDisk()) shell.openPath(path.join(HOME, '.Trash')); else stats.sh('/usr/bin/osascript', ['-e', 'tell application "Finder"', '-e', 'activate', '-e', 'open trash', '-e', 'end tell'], 60000); },
@@ -218,7 +221,7 @@ const api = {
     if (DEV) { for (const n of fs.readdirSync(path.join(HOME, '.Trash'))) fs.rmSync(path.join(HOME, '.Trash', n), { recursive: true }); return { ok: true }; }
     return { ok: /ok/.test(await stats.sh('/usr/bin/osascript', ['-e', 'tell application "Finder"', '-e', 'if (count of items of trash) > 0 then empty trash', '-e', 'return "ok"', '-e', 'end tell'], 600000)) };
   },
-  cancel: async (e, fn) => { jobs.get(fn)?.cancel(); },
+  cancel: async (e, fn) => { jobs.get(fn)?.cancel(); D.cancelMore(fn); },
   reveal: async (e, id) => { const i = registry.get(id); if (i) shell.showItemInFolder(i.path); },
   pickFolder: async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], defaultPath: HOME, buttonLabel: 'Quét thư mục này' }); if (r.canceled) return null; const p = r.filePaths[0];
@@ -234,11 +237,14 @@ const api = {
   /* Chung */
   openPrivacy: async () => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'),
   relaunch: async () => { app.relaunch(); quitting = true; app.quit(); },
-  settings: async () => ({ menuText: cfg.menuText, alerts: cfg.alerts, dark: cfg.dark, welcomed: cfg.welcomed, autoUpdate: cfg.autoUpdate, lastCheck: cfg.lastCheck, login: app.getLoginItemSettings().openAtLogin, full: fullDisk(), version: app.getVersion(), ignored: ignore.length, update: found }),
+  settings: async () => ({ menuText: cfg.menuText, alerts: cfg.alerts, dark: cfg.dark, welcomed: cfg.welcomed, autoUpdate: cfg.autoUpdate, lastCheck: cfg.lastCheck, careOff: cfg.careOff, fav: cfg.fav, snooze: cfg.snooze, login: app.getLoginItemSettings().openAtLogin, full: fullDisk(), version: app.getVersion(), ignored: ignore.length, update: found }),
   setSetting: async (e, k, v) => { v = !!v; if (k === 'login') app.setLoginItemSettings({ openAtLogin: v }); else if (['menuText', 'alerts', 'dark', 'welcomed', 'autoUpdate'].includes(k)) { cfg[k] = v; save('settings.json', cfg); theme(); tick(); } return api.settings(); },
+  setCare: async (e, k, on) => { if (['junk', 'dupes', 'orphans', 'protect', 'speed', 'updates'].includes(k)) { cfg.careOff = cfg.careOff.filter((x) => x !== k); if (!on) cfg.careOff.push(k); save('settings.json', cfg); } return api.settings(); },
+  setFav: async (e, k, on) => { k = String(k).slice(0, 20); cfg.fav = cfg.fav.filter((x) => x !== k); if (on) cfg.fav.push(k); save('settings.json', cfg); return api.settings(); },
+  setSnooze: async (e, d) => { cfg.snooze = [1, 3, 7].includes(d) ? Date.now() + d * 864e5 : 0; save('settings.json', cfg); return api.settings(); },
   stats: async () => stats.full(),
   showMain: async () => { pop?.hide(); showMain(); },
-  quit: async () => { quitting = true; app.quit(); },
+  quit: async () => app.quit(),
 };
 function mapNode(n) { return { name: n.name, size: n.size, rest: n.rest || 0, path: n.path ? n.path.replace(HOME, '~') : null, kids: (n.kids || []).map((k, i) => ({ i, name: k.name, size: k.size, tone: k.tone, sys: k.sys, leaf: k.leaf, open: !!(k.kids && k.kids.length), can: !!(k.leaf && k.path && canTrash(k)) })) }; }
 const canTrash = (k) => { try { S.check({ kind: 'file', ...k }, ctx); return true; } catch { return false; } };
@@ -252,11 +258,14 @@ async function autoCheck() {
   try { await checkUpdate(); } catch { return; }
   if (found && found.version !== had) { const n = new Notification({ title: `Có Dọn Dẹp ${found.version}`, body: 'Mở Cài đặt để cập nhật.' }); n.on('click', () => goPage('set')); n.show(); win?.webContents.send('go', null); }
 }
+const prefs = { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false };
+const D = { DEV, MAC, HOME, APP_DIRS, ctx, run, register, pick, pub, add, clear, registry, toTrash, finish, fullDisk, ignorePaths, sizeOf, prefs, tell: (s, m) => { if (!s.isDestroyed()) s.send('progress', m); } };
+require('./more')(api, D);
+let removing = 0;
 const trusted = (e) => e.senderFrame?.url.startsWith('file://' + encodeURI(path.join(__dirname, 'ui')));
-for (const k of Object.keys(api)) if (typeof api[k] === 'function') ipcMain.handle(k, (e, ...a) => { if (!trusted(e)) throw new Error('từ chối'); return api[k](e, ...a); });
+for (const k of Object.keys(api)) if (typeof api[k] === 'function') ipcMain.handle(k, (e, ...a) => { if (!trusted(e)) throw new Error('từ chối'); const w = /Trash$|^careRun$|^uninstall$|^resetApp$|^cloudEvict$|^maintain$/.test(k); if (w) removing++; return Promise.resolve(api[k](e, ...a)).finally(() => { if (w) removing--; }); });
 
 /* ---------- Cửa sổ ---------- */
-const prefs = { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false };
 const ground = () => (nativeTheme.shouldUseDarkColors ? '#1b1f27' : '#ffffff');
 app.on('web-contents-created', (_, c) => { c.setWindowOpenHandler(() => ({ action: 'deny' })); c.on('will-navigate', (e) => e.preventDefault()); });
 function showMain() {
@@ -276,7 +285,7 @@ function togglePop(_, b) {
   pop.setPosition(Math.round(Math.min(Math.max(d.x + 8, b.x + b.width / 2 - 160), d.x + d.width - 328)), Math.round(b.y + b.height + 4)); pop.show();
 }
 const lastAlert = {};
-function alert(key, title, body) { if (!cfg.alerts || Date.now() - (lastAlert[key] || 0) < 6 * 3600e3) return; lastAlert[key] = Date.now(); const n = new Notification({ title, body }); n.on('click', showMain); n.show(); }
+function alert(key, title, body) { if (!cfg.alerts || Date.now() < cfg.snooze || Date.now() - (lastAlert[key] || 0) < 6 * 3600e3) return; lastAlert[key] = Date.now(); const n = new Notification({ title, body }); n.on('click', showMain); n.show(); }
 let ticks = 0;
 async function tick() {
   if (!tray) return; const s = await stats.light();
@@ -285,7 +294,13 @@ async function tick() {
   if (s.disk.total && s.disk.free < 10e9) alert('disk', 'Ổ đĩa sắp đầy', `Chỉ còn ${(s.disk.free / 1e9).toFixed(1).replace('.', ',')} GB trống. Mở Dọn Dẹp để dọn.`);
   if (ticks++ % 12 === 0 && MAC && (await stats.sh('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'])).trim() === '4') alert('ram', 'Bộ nhớ đang quá tải', 'Hãy thoát bớt ứng dụng nặng.');
 }
-app.on('second-instance', () => showMain()); app.on('activate', () => showMain()); app.on('before-quit', () => { quitting = true; }); app.on('window-all-closed', () => { if (!MAC) app.quit(); });
+app.on('second-instance', () => showMain()); app.on('activate', () => showMain()); app.on('before-quit', (e) => {
+  if (!quitting && (removing || jobs.size || D.busyMore())) {
+    const a = dialog.showMessageBoxSync({ type: 'warning', buttons: ['Ở lại', 'Vẫn thoát'], defaultId: 0, cancelId: 0, message: removing ? 'Dọn Dẹp đang dọn dở' : 'Dọn Dẹp đang quét', detail: removing ? 'Thoát lúc này thì phần đã dọn vẫn nằm trong Thùng rác, phần còn lại giữ nguyên.' : 'Thoát lúc này sẽ mất kết quả đang quét. Chưa có gì bị xóa.' });
+    if (a === 0) { e.preventDefault(); return; }
+  }
+  quitting = true;
+}); app.on('window-all-closed', () => { if (!MAC) app.quit(); });
 app.whenReady().then(() => {
   cfg = { ...cfg, ...load('settings.json', {}) }; ignore = load('ignore.json', []); history = load('history.json', []); if (!Array.isArray(ignore)) ignore = []; if (!Array.isArray(history)) history = []; theme();
   fs.rm(file('update'), { recursive: true, force: true }, () => {});
@@ -295,7 +310,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Dọn Dẹp', submenu: [{ role: 'about', label: 'Giới thiệu Dọn Dẹp' }, { label: 'Kiểm tra bản mới…', click: () => goPage('set') }, { type: 'separator' }, { label: 'Cài đặt…', accelerator: 'Cmd+,', click: () => goPage('set') }, { type: 'separator' }, { role: 'hide', label: 'Ẩn Dọn Dẹp' }, { role: 'hideOthers', label: 'Ẩn ứng dụng khác' }, { type: 'separator' }, { role: 'quit', label: 'Thoát Dọn Dẹp' }] },
     { label: 'Sửa', submenu: [{ role: 'copy', label: 'Sao chép' }, { role: 'paste', label: 'Dán' }, { role: 'selectAll', label: 'Chọn tất cả' }] },
-    { label: 'Xem', submenu: [['care', 'Dọn nhanh'], ['speed', 'Tăng tốc'], ['apps', 'Gỡ ứng dụng'], ['files', 'Tệp lớn và trùng'], ['map', 'Bản đồ ổ đĩa'], ['hist', 'Lịch sử dọn']].map(([k, label], i) => ({ label, accelerator: 'Cmd+' + (i + 1), click: () => goPage(k) })) },
+    { label: 'Xem', submenu: [['care', 'Chăm sóc máy'], ['speed', 'Tăng tốc'], ['protect', 'Bảo vệ'], ['apps', 'Ứng dụng'], ['files', 'Tệp cá nhân'], ['map', 'Bản đồ ổ đĩa'], ['cloud', 'Đám mây'], ['tools', 'Công cụ'], ['hist', 'Lịch sử']].map(([k, label], i) => ({ label, accelerator: 'Cmd+' + (i + 1), click: () => goPage(k) })) },
     { label: 'Cửa sổ', submenu: [{ role: 'minimize', label: 'Thu nhỏ' }, { role: 'close', label: 'Đóng' }] }]));
   const img = nativeImage.createFromPath(path.join(__dirname, 'ui/trayTemplate.png')); img.setTemplateImage(true);
   try { tray = new Tray(img); tray.on('click', togglePop); tray.on('right-click', togglePop); setInterval(tick, 5000); tick(); } catch (e) { console.error(e); }

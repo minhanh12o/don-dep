@@ -71,9 +71,17 @@ function scanJunk({ home, running = [], fullDisk = false, ignore }, progress = (
     for (const e of list(R.backups[0])) if (e.isDirectory()) {
       const info = readPlist(path.join(R.backups[0], e.name, 'Info.plist')) || {};
       const d = info['Last Backup Date'];
-      add('backups', path.join(R.backups[0], e.name), { on: false, name: info['Device Name'] ? `${info['Device Name']}${d ? ' · ' + new Date(d).toLocaleDateString('vi-VN') : ''}` : e.name });
+      add('backups', path.join(R.backups[0], e.name), { on: false, device: String(info['Unique Identifier'] || info['Device Name'] || e.name), when: d ? +new Date(d) : 0, name: info['Device Name'] ? `${info['Device Name']}${d ? ' · ' + new Date(d).toLocaleDateString('vi-VN') : ''}` : e.name });
     }
   }
+  // Tệp cài đặt đọc được nhưng sai cấu trúc. Thiếu quyền đọc thì không kết luận là hỏng.
+  for (const e of list(R.prefs[0])) if (e.isFile() && e.name.endsWith('.plist') && !/^com\.apple\./i.test(e.name)) {
+    const p = path.join(R.prefs[0], e.name), st = lstat(p); if (!st || !st.size || ign(p)) continue; try { fs.accessSync(p, fs.constants.R_OK); } catch { continue; }
+    if (readPlist(p) !== null) continue; if (process.platform === 'darwin') { try { require('child_process').execFileSync('/usr/bin/plutil', ['-lint', '-s', p], { stdio: 'ignore', timeout: 5000 }); continue; } catch (x) { if (x.status == null) continue; } }
+    out.push({ kind: 'junk', cat: 'prefs', path: p, name: e.name, size: alloc(st), on: false, ident: S.ident(st) });
+  }
+  // Bản sao lưu mới nhất của TỪNG thiết bị được đánh dấu riêng
+  const top = new Map(); for (const i of out) if (i.cat === 'backups' && i.when >= (top.get(i.device)?.when || 0)) top.set(i.device, i); top.forEach((i) => { i.newest = true; });
   progress('Mục khởi động');
   for (const e of list(R.agents[0])) if (e.isFile() && e.name.endsWith('.plist')) {
     const p = path.join(R.agents[0], e.name); const pl = readPlist(p); if (!pl) continue;
@@ -177,7 +185,7 @@ function scanApps({ appDirs, running = [], selfId }) {
         if (/^com\.apple\./i.test(bid) || bid === selfId) continue;
         const st = lstat(p); if (!st) continue;
         const name = e.name.slice(0, -4);
-        apps.push({ kind: 'app', path: p, name, bid, used: 0, version: String(i.CFBundleShortVersionString || i.CFBundleVersion || ''), size: sizeOf(p), store: !!lstat(path.join(p, 'Contents/_MASReceipt')), running: running.some((r) => r.bid && r.bid === bid), ident: S.ident(st) });
+        apps.push({ kind: 'app', path: p, name, bid, used: 0, feed: typeof i.SUFeedURL === 'string' ? i.SUFeedURL : null, build: String(i.CFBundleVersion || ''), version: String(i.CFBundleShortVersionString || i.CFBundleVersion || ''), size: sizeOf(p), store: !!lstat(path.join(p, 'Contents/_MASReceipt')), running: running.some((r) => r.bid && r.bid === bid), ident: S.ident(st) });
       } else if (depth < 1) visit(p, depth + 1);
     }
   };
@@ -273,14 +281,16 @@ const CARE = [
   { id: 'dev', level: 'review', name: 'Cache lập trình', why: 'npm, Gradle, Cargo và ~/.cache, có thể gồm model AI. Sẽ phải tải lại khi cần.' },
   { id: 'xcode', level: 'review', name: 'Rác Xcode', why: 'Dữ liệu build và hỗ trợ thiết bị. Lần build sau sẽ lâu hơn.' },
   { id: 'agents', level: 'review', name: 'Mục khởi động hỏng', why: 'Trỏ tới chương trình không còn trên máy.' },
+  { id: 'prefs', level: 'review', name: 'Tệp cài đặt hỏng', why: 'Ứng dụng không đọc được các tệp này. Dọn rồi, thiết lập của ứng dụng đó trở về mặc định.' },
   { id: 'mail', level: 'review', name: 'Đính kèm Mail đã mở', why: 'Bản sao trên máy. Kiểm tra lại nếu bạn từng sửa tệp ngay trong Mail.' },
   { id: 'backups', level: 'review', name: 'Bản sao lưu iPhone, iPad', why: 'Dọn rồi thì không khôi phục iPhone từ bản này được nữa.' },
 ];
 function scanCare(a, progress = () => {}) {
   const step = progress.step || (() => {}); const sum = (l) => l.reduce((t, i) => t + i.size, 0);
-  step('junk'); const junk = scanJunk(a, progress).items; junk.forEach((i) => { if (i.cat === 'sandbox') i.cat2 = 'caches'; });
-  step('dupes', sum(junk)); const d = scanDupes({ home: a.home, roots: [path.join(a.home, 'Downloads')], min: 1e5, ignore: a.ignore }, progress);
-  step('orphans', d.groups.reduce((t, g) => t + sum(g.slice(1)), 0)); const o = scanOrphans(a, progress);
+  const off = new Set(a.off || []), none = { groups: [] };
+  step('junk'); const junk = off.has('junk') ? [] : scanJunk(a, progress).items; junk.forEach((i) => { if (i.cat === 'sandbox') i.cat2 = 'caches'; });
+  step('dupes', sum(junk)); const d = off.has('dupes') ? none : scanDupes({ home: a.home, roots: [path.join(a.home, 'Downloads')], min: 1e5, ignore: a.ignore }, progress);
+  step('orphans', d.groups.reduce((t, g) => t + sum(g.slice(1)), 0)); const o = off.has('orphans') ? none : scanOrphans(a, progress);
   step('done', o.groups.reduce((t, g) => t + g.size, 0));
   const groups = CARE.map((c) => ({ ...c, items: c.id === 'dupes' ? d.groups.flatMap((g, k) => g.map((f, n) => ({ ...f, g: k, keep: n === 0, on: false }))) : c.id === 'orphans' ? o.groups.flatMap((g) => g.items) : junk.filter((i) => (i.cat2 || i.cat) === c.id) })).filter((c) => c.items.length);
   return { groups };
