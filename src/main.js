@@ -2,7 +2,7 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, shell, dialog, nativeImage, Notification, screen, session, nativeTheme } = require('electron');
 const path = require('path'), fs = require('fs'), os = require('os');
 const { Worker } = require('worker_threads');
-const S = require('./core/safety'), R = require('./core/remove'), stats = require('./core/stats'), scan = require('./core/scan'), update = require('./core/update'), { sizeOf, lstat } = require('./core/fsx');
+const S = require('./core/safety'), R = require('./core/remove'), stats = require('./core/stats'), scan = require('./core/scan'), update = require('./core/update'), speed = require('./core/speed'), { sizeOf, lstat } = require('./core/fsx');
 
 const DEV = !app.isPackaged && process.env.DD_HOME; // chỉ dùng khi chạy thử với thư mục giả
 const HOME = DEV || os.homedir();
@@ -89,7 +89,43 @@ async function loginItems() {
   return { items: register([...on, ...offs], 'login').map(({ scope, ...i }) => i) };
 }
 
+/* ---------- Tăng tốc ---------- */
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const PS = ['-Axo', 'pid=,ppid=,uid=,time=,rss=,comm='], ps = async () => (DEV ? null : speed.parse(await stats.sh('/bin/ps', PS)));
+const SELF_APP = speed.appOf(process.execPath);
+async function speedScan() {
+  const uid = process.getuid ? process.getuid() : 0, total = os.totalmem(), up = os.uptime(); let r, swap = 0, press = 1;
+  if (DEV) r = { mac: { cpu: 6, mem: 3e9 }, apps: [{ name: 'Dựng phim', cpu: 31.4, mem: 4.2e9, count: 5, hotCpu: true, hotMem: true, can: true }, { name: 'Trình duyệt', cpu: 4.1, mem: 3.1e9, count: 22, hotMem: true, can: true }, { name: 'node', cpu: 11, mem: 2e8, count: 1, hotCpu: true, can: false }, { name: 'Ghi chú', cpu: 0.4, mem: 2.1e8, count: 1, can: true }].map((a, i) => ({ path: '/Applications/' + a.name + '.app', app: a.name !== 'node', main: { pid: 90000 + i, exe: 'x' }, ...a })) };
+  else {
+    const a = await ps(), t = Date.now(); await wait(2500); const b = await ps();
+    r = speed.rank(a, b, { dt: (Date.now() - t) / 1000, cores: os.cpus().length || 1, total, uid, self: SELF_APP, home: HOME });
+    swap = speed.parseSwap(await stats.sh('/usr/sbin/sysctl', ['-n', 'vm.swapusage'])); press = +(await stats.sh('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'])).trim() || 1;
+  }
+  return { apps: register(r.apps.map((x) => ({ ...x, kind: 'proc' })), 'speed').map(({ main, uid: u, scope, ...x }) => x), mac: r.mac, swap, press, up, total };
+}
+const TASKS = {
+  dns: "/usr/bin/dscacheutil -flushcache; /usr/bin/killall -HUP mDNSResponder; echo ok",
+  spotlight: '/usr/bin/mdutil -E / >/dev/null 2>&1 && echo ok',
+  snapshots: "for d in $(/usr/bin/tmutil listlocalsnapshotdates / | /usr/bin/grep -E '^[0-9]{4}-[0-9-]+$'); do /usr/bin/tmutil deletelocalsnapshots $d >/dev/null 2>&1; done; echo ok",
+};
+
 const api = {
+  speed: speedScan,
+  /** Thoát như khi bấm Cmd+Q: ứng dụng vẫn kịp hỏi lưu. force chỉ dùng sau khi người dùng xác nhận lần hai. */
+  quitApp: async (e, id, force) => {
+    const a = registry.get(id); if (!a || a.scope !== 'speed' || !a.can || !a.main) return { ok: false, why: 'Không thoát được mục này' };
+    if (DEV) return { ok: a.name !== 'Trình duyệt' || !!force, asking: true };
+    const alive = async () => (await ps()).some((p) => p.pid === a.main.pid && p.exe === a.main.exe);
+    if (!await alive()) return { ok: true };
+    await stats.sh('/usr/bin/osascript', ['-l', 'JavaScript', '-e', 'ObjC.import("AppKit"); function run(v) { const a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(parseInt(v[0], 10)); if (a.isNil()) return "no"; return String(v[1] === "1" ? a.forceTerminate : a.terminate); }', String(a.main.pid), force === true ? '1' : '0'], 10000);
+    for (let i = 0; i < 12; i++) { await wait(500); if (!await alive()) return { ok: true }; } return { ok: false, asking: true };
+  },
+  openMonitor: async () => stats.sh('/usr/bin/open', ['-a', 'Activity Monitor']),
+  snapshots: async () => (MAC ? (await stats.sh('/usr/bin/tmutil', ['listlocalsnapshotdates', '/'])).split('\n').filter((l) => /^\d{4}-[\d-]+$/.test(l.trim())).length : 3),
+  maintain: async (e, t) => {
+    if (!Object.hasOwn(TASKS, t)) return { ok: false }; if (!MAC) return { ok: true };
+    const out = await stats.sh('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'do shell script (item 1 of argv) with administrator privileges', '-e', 'end run', TASKS[t]], 300000); return { ok: /ok/.test(out) };
+  },
   /* Dọn nhanh */
   home: async () => ({ disk: stats.disk(HOME), full: fullDisk(), last: history[0] || null, update: found }),
   care: async (e) => {
@@ -259,7 +295,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Dọn Dẹp', submenu: [{ role: 'about', label: 'Giới thiệu Dọn Dẹp' }, { label: 'Kiểm tra bản mới…', click: () => goPage('set') }, { type: 'separator' }, { label: 'Cài đặt…', accelerator: 'Cmd+,', click: () => goPage('set') }, { type: 'separator' }, { role: 'hide', label: 'Ẩn Dọn Dẹp' }, { role: 'hideOthers', label: 'Ẩn ứng dụng khác' }, { type: 'separator' }, { role: 'quit', label: 'Thoát Dọn Dẹp' }] },
     { label: 'Sửa', submenu: [{ role: 'copy', label: 'Sao chép' }, { role: 'paste', label: 'Dán' }, { role: 'selectAll', label: 'Chọn tất cả' }] },
-    { label: 'Xem', submenu: [['care', 'Dọn nhanh'], ['apps', 'Gỡ ứng dụng'], ['files', 'Tệp lớn và trùng'], ['map', 'Bản đồ ổ đĩa'], ['start', 'Mở cùng máy'], ['hist', 'Lịch sử dọn']].map(([k, label], i) => ({ label, accelerator: 'Cmd+' + (i + 1), click: () => goPage(k) })) },
+    { label: 'Xem', submenu: [['care', 'Dọn nhanh'], ['speed', 'Tăng tốc'], ['apps', 'Gỡ ứng dụng'], ['files', 'Tệp lớn và trùng'], ['map', 'Bản đồ ổ đĩa'], ['hist', 'Lịch sử dọn']].map(([k, label], i) => ({ label, accelerator: 'Cmd+' + (i + 1), click: () => goPage(k) })) },
     { label: 'Cửa sổ', submenu: [{ role: 'minimize', label: 'Thu nhỏ' }, { role: 'close', label: 'Đóng' }] }]));
   const img = nativeImage.createFromPath(path.join(__dirname, 'ui/trayTemplate.png')); img.setTemplateImage(true);
   try { tray = new Tray(img); tray.on('click', togglePop); tray.on('right-click', togglePop); setInterval(tick, 5000); tick(); } catch (e) { console.error(e); }

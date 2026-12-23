@@ -1,9 +1,9 @@
 'use strict';
 const $ = (s) => document.querySelector(s), main = $('#main');
-const NAV = [['care', 'Dọn nhanh'], ['apps', 'Gỡ ứng dụng'], ['files', 'Tệp lớn và trùng'], ['map', 'Bản đồ ổ đĩa'], ['start', 'Mở cùng máy'], ['hist', 'Lịch sử dọn']];
+const NAV = [['care', 'Dọn nhanh'], ['speed', 'Tăng tốc'], ['apps', 'Gỡ ứng dụng'], ['files', 'Tệp lớn và trùng'], ['map', 'Bản đồ ổ đĩa'], ['hist', 'Lịch sử dọn']];
 const FN = { care: 'scanCare', large: 'scanLarge', dupes: 'scanDupes', apps: 'scanApps', orphans: 'scanOrphans', map: 'scanMap' };
 const TOOL = Object.fromEntries(Object.entries(FN).map(([a, b]) => [b, a]));
-const st = { page: 'care', busy: {}, err: {}, res: {}, now: {}, sel: { care: new Set(), large: new Set(), dupes: new Set(), orphans: new Set() }, group: null, tabA: 'apps', tabF: 'large', f: { min: 1e8, type: '', sort: 'size', q: '', asort: 'name' }, root: {}, trail: [], lim: {}, open: {} };
+const st = { page: 'care', busy: {}, err: {}, res: {}, now: {}, sel: { care: new Set(), large: new Set(), dupes: new Set(), orphans: new Set() }, group: null, tabA: 'apps', tabS: 'run', task: {}, tabF: 'large', f: { min: 1e8, type: '', sort: 'size', q: '', asort: 'name' }, root: {}, trail: [], lim: {}, open: {} };
 const sum = (a) => a.reduce((t, i) => t + i.size, 0);
 const btn = (t, f, c = '', x = {}) => h('button', { className: 'btn ' + c, onclick: f, ...x }, t);
 const tag = (t, c = '') => h('span', { className: 'tag ' + c }, t);
@@ -21,19 +21,19 @@ function nav() {
   const b = ([id, t]) => h('button', { 'aria-current': st.page === id ? 'page' : null, onclick: () => go(id) }, h('span', {}, t), id === 'set' && st.home?.update ? h('i', { className: 'dot', title: 'Có bản mới' }) : busyOn(id) ? h('small', {}, 'đang quét') : null);
   $('#nav').replaceChildren(h('div', { className: 'brand' }, art('icon'), 'Dọn Dẹp'), ...NAV.map(b), h('div', { className: 'sp' }), b(['set', 'Cài đặt']), h('div', { className: 'by' }, 'clone app by Minhanh12o'));
 }
-const busyOn = (id) => ({ care: ['care'], apps: ['apps', 'orphans'], files: ['large', 'dupes'], map: ['map'] }[id] || []).some((k) => st.busy[k]);
+const busyOn = (id) => ({ care: ['care'], apps: ['apps', 'orphans'], files: ['large', 'dupes'], map: ['map'], speed: ['speed'] }[id] || []).some((k) => st.busy[k]);
 function render() {
-  if (st.welcome) return; nav(); const old = $('.pg, .scr'), y = old?.scrollTop || 0, y2 = $('.scr')?.scrollTop || 0, key = st.page + st.tabA + st.tabF + (st.group || ''), same = main.dataset.p === key; main.dataset.p = key;
+  if (st.welcome) return; nav(); const old = $('.pg, .scr'), y = old?.scrollTop || 0, y2 = $('.scr')?.scrollTop || 0, key = st.page + st.tabA + st.tabF + st.tabS + (st.group || ''), same = main.dataset.p === key; main.dataset.p = key;
   main.replaceChildren(...[PAGES[st.page]()].flat(9).filter(Boolean)); if (same) { if ($('.pg')) $('.pg').scrollTop = y; if ($('.scr')) $('.scr').scrollTop = y2; } if (st.page === 'map') drawMap();
 }
-async function go(p) { if (p) { if (p !== st.page) st.group = null; st.page = p; } render(); st.home = await dd.home(); if (st.page === 'set') st.set = await dd.settings(); if (st.page === 'hist') { st.hist = await dd.history(); st.trash = await dd.trashSize(); } if (st.page === 'start' && !st.start) st.start = await dd.startup(); render(); if (st.page === 'apps' && !st.apps && !st.busy.apps) scan('apps'); }
+async function go(p) { if (p) { if (p !== st.page) st.group = null; st.page = p; } render(); st.home = await dd.home(); if (st.page === 'set') st.set = await dd.settings(); if (st.page === 'hist') { st.hist = await dd.history(); st.trash = await dd.trashSize(); } if (st.page === 'speed') { if (!st.start) st.start = await dd.startup(); if (st.snaps == null) st.snaps = await dd.snapshots(); } render(); if (st.page === 'speed' && !st.speed && !st.busy.speed) measure(); if (st.page === 'apps' && !st.apps && !st.busy.apps) scan('apps'); }
 
 async function scan(k) {
   st.busy[k] = true; st.err[k] = null; st.res[k] = null; st.now[k] = ''; if (k === 'care') { st.steps = {}; st.group = null; } render();
   try {
     const r = await (k === 'large' || k === 'dupes' ? dd[k]({ root: st.root[k]?.path, min: st.f.min }) : dd[k]());
     if (r) {
-      if (k === 'care') { st.care = r; st.sel.care = new Set(r.groups.flatMap((g) => g.items).filter((i) => i.on).map((i) => i.id)); }
+      if (k === 'care') { st.care = r; st.sel.care = new Set(r.groups.flatMap((g) => g.items).filter((i) => i.on).map((i) => i.id)); measure(); }
       else if (k === 'map') { st.map = r; st.trail = []; st.node = r.node; st.crumbs = [r.node.name]; }
       else { st[k] = r.items || r.groups || r.apps; st.sel[k]?.clear(); if (k === 'apps') { st.app = null; icons(); } }
       st.lim[k] = 200;
@@ -87,7 +87,33 @@ const more = (k, n) => n > st.lim[k] && btn(`Hiện thêm, còn ${num(n - st.lim
 const where = (k) => btn(st.root[k] ? 'Trong ' + st.root[k].name : 'Chọn thư mục khác', async () => { const r = await dd.pickFolder(); if (!r) return; if (r.error) { st.err[k] = r.error; return render(); } st.root[k] = r; scan(k); });
 const real = (g) => g.items.filter((i) => !i.keep); // bản được giữ không tính vào dung lượng dọn được
 
+async function measure() { st.busy.speed = true; render(); try { st.speed = await dd.speed(); st.err.speed = null; } catch (e) { st.err.speed = 'Không đọc được danh sách ứng dụng đang chạy.'; } st.busy.speed = false; render(); }
+const hot = () => (st.speed?.apps || []).filter((a) => a.hotCpu || a.hotMem);
+async function quit(a) {
+  if (!await modal(`Thoát ${a.name}?`, 'Giống như bấm Cmd + Q. Nếu còn việc chưa lưu, ứng dụng sẽ tự hỏi bạn.', null, 'Thoát ứng dụng', 'apps')) return;
+  st.quitting = a.id; render(); let r = await dd.quitApp(a.id); st.quitting = null; render();
+  if (!r.ok && r.asking && await modal(`${a.name} chưa thoát`, 'Có thể nó đang hỏi bạn lưu tệp, hoặc đã bị treo. Hãy xem cửa sổ của nó trước. Buộc thoát sẽ làm mất phần chưa lưu.', null, 'Buộc thoát', 'apps')) { st.quitting = a.id; render(); r = await dd.quitApp(a.id, true); st.quitting = null; }
+  st.err.speed = r.ok || r.asking ? null : r.why; if (r.ok) st.speedDone = `Đã thoát ${a.name}, trả lại khoảng ${size(a.mem)} bộ nhớ.`; measure();
+}
+const TASK = [['dns', 'net', 'Xả bộ nhớ đệm DNS', 'Dùng khi trang web không mở được dù mạng vẫn chạy.', 'Xả DNS', null], ['spotlight', 'file', 'Lập lại chỉ mục Spotlight', 'Dùng khi tìm kiếm thiếu tệp hoặc sai. Máy có thể chậm vài giờ trong lúc lập lại.', 'Lập lại', 'Trong vài giờ tới, tìm kiếm sẽ thiếu kết quả và máy có thể nóng hơn. Chỉ nên làm khi Spotlight đang bị lỗi.'], ['snapshots', 'disk', 'Xóa bản chụp Time Machine trên máy', '', 'Xóa bản chụp', 'Xóa hẳn các bản chụp lưu tạm trên máy này, không lấy lại được. Bản sao lưu ở ổ ngoài không bị động tới.']];
+async function task(id, title, warn) { if (warn && !await modal(title + '?', warn, null, 'Tiếp tục', 'large')) return; st.task[id] = 'run'; render(); const r = await dd.maintain(id); st.task[id] = r.ok ? 'ok' : 'bad'; if (id === 'snapshots') st.snaps = await dd.snapshots(); render(); }
+
 const PAGES = {
+  speed() {
+    const k = st.tabS, H = hot(), s = st.speed, tabs = seg(k, [['run', 'Đang chạy'], ['start', 'Mở cùng máy'], ['care', 'Bảo trì']], (t) => { st.tabS = t; render(); });
+    if (k === 'start') return PAGES.start(tabs);
+    if (k === 'care') return pg(head('Tăng tốc', 'Chỉ chạy khi máy có đúng triệu chứng. Làm thường xuyên không giúp máy nhanh hơn.'), tabs,
+      box(TASK.map(([id, i, t, d, b, w]) => h('div', { className: 'r' }, h('div', { className: 'ico' }, ic(i)), name(t, id === 'snapshots' ? (st.snaps ? `Đang có ${num(st.snaps)} bản. macOS tự xóa khi cần chỗ, chỉ nên xóa tay khi ổ đĩa quá đầy.` : 'Không có bản chụp nào trên máy.') : d), st.task[id] === 'ok' && tag('Đã xong', 'g'), st.task[id] === 'bad' && tag('Chưa làm được', 'y'), btn(st.task[id] === 'run' ? 'Đang chạy…' : b, () => task(id, t, w), '', { disabled: st.task[id] === 'run' || (id === 'snapshots' && !st.snaps) })))),
+      h('div', { className: 'sm' }, 'macOS sẽ hỏi mật khẩu máy cho các việc này. Dọn Dẹp không thấy và không lưu mật khẩu.'));
+    if (!s) return st.err.speed ? pg(head('Tăng tốc'), tabs, errBox('speed'), btn('Thử lại', measure)) : pg(head('Tăng tốc', 'Đang đo xem ứng dụng nào dùng nhiều máy nhất…'), tabs, h('div', { className: 'load in' }, h('i')));
+    const line = (a) => h('div', { className: 'r' }, h('div', { className: 'ico' }, a.name[0].toUpperCase()), name(a.name, `${num(a.cpu, a.cpu < 10 ? 1 : 0)}% CPU, khoảng ${size(a.mem)} bộ nhớ${a.count > 1 ? `, ${num(a.count)} tiến trình` : ''}`), a.hotCpu && tag('Ngốn CPU', 'y'), a.hotMem && tag('Ngốn bộ nhớ', 'y'), a.can ? btn(st.quitting === a.id ? 'Đang thoát…' : 'Thoát', () => quit(a), '', { 'aria-label': 'Thoát ' + a.name, disabled: !!st.quitting }) : btn('Xem', () => dd.openMonitor(), 'link', { 'aria-label': `Xem ${a.name} trong Giám sát hoạt động`, title: 'Mở Giám sát hoạt động' }));
+    const rest = s.apps.filter((a) => !H.includes(a)), tight = s.press >= 2 || s.swap > 4e9, days = Math.floor(s.up / 86400);
+    return pg(h('div', { className: 'banner' + (H.length || tight ? '' : ' ok') }, h('div', {}, h('h1', {}, H.length ? `${num(H.length)} ứng dụng đang ngốn máy` : tight ? 'Bộ nhớ đang chật' : 'Không có gì làm chậm máy'), h('p', {}, H.length ? 'Thoát những ứng dụng bạn không dùng tới để máy nhẹ hơn ngay.' : tight ? 'Thoát bớt vài ứng dụng bên dưới sẽ giúp máy mượt hơn.' : 'Số liệu đo trong vài giây vừa rồi.')), art('apps')), tabs, errBox('speed'), st.speedDone && h('div', { className: 'note ok', role: 'status' }, st.speedDone),
+      h('div', { className: 'tools' }, btn(st.busy.speed ? 'Đang đo…' : 'Đo lại', () => { st.speedDone = null; measure(); }, '', { disabled: !!st.busy.speed })),
+      H.length > 0 && h('div', { className: 'sec' }, h('h2', { className: 'y' }, 'Đang làm chậm máy'), box(H.map(line))), rest.length > 0 && h('div', { className: 'sec' }, h('h2', {}, 'Đang mở, dùng ít hơn'), box(rest.map(line))),
+      tight && h('div', { className: 'note' }, h('div', {}, h('b', {}, 'macOS đang phải dùng ổ đĩa thay cho bộ nhớ'), h('div', { className: 'sm' }, `Khoảng ${size(s.swap)}. Đây thường là lý do máy ì khi mở nhiều ứng dụng.`))), days >= 14 && h('div', { className: 'note' }, h('div', {}, h('b', {}, `Máy đã chạy ${num(days)} ngày chưa khởi động lại`), h('div', { className: 'sm' }, 'Khởi động lại một lần thường giúp máy nhẹ hơn.'))),
+      h('div', { className: 'sm' }, `macOS tự dùng ${num(s.mac.cpu, 0)}% CPU. Phần này Dọn Dẹp không đụng tới.`));
+  },
   care() {
     if (st.busy.care) { const s = st.steps || {}, L = [['junk', 'Rác, nhật ký và bộ cài'], ['dupes', 'Tệp tải về bị trùng'], ['orphans', 'Dữ liệu của ứng dụng đã gỡ']]; const d = L.filter(([k]) => typeof s[k] === 'number').length;
       return hero('junk', h('div', {}, h('h1', {}, 'Đang xem máy có gì dọn được'), h('p', {}, 'Bạn cứ dùng máy bình thường. Chưa có gì bị xóa.')), h('div', { className: 'load' }, h('i', { style: `width:${12 + d * 30}%` })), box(L.map(([k, t]) => h('div', { className: 'r' }, name(t, typeof s[k] === 'number' ? size(s[k]) : s[k] ? 'Đang tìm' : 'Chờ tới lượt'), typeof s[k] === 'number' ? tag('Xong', 'g') : s[k] ? tag('Đang làm') : null))), h('div', { className: 'now', 'data-k': 'care' }, st.now.care || ''), btn('Dừng', () => dd.cancel('scanCare'))); }
@@ -106,6 +132,7 @@ const PAGES = {
     const S1 = G.filter((x) => x.level === 'safe'), S2 = G.filter((x) => x.level !== 'safe');
     if (!G.length) return hero('broom', h('h1', {}, 'Máy đang gọn'), h('p', {}, 'Không còn gì đáng dọn lúc này.'), btn('Quét lại', () => scan('care')));
     return [pg(h('div', { className: 'banner' }, h('div', {}, h('h1', {}, safe ? `Có thể dọn ngay ${size(safe)}` : 'Không còn rác an toàn để dọn'), rev > 0 && h('p', {}, `${safe ? 'Thêm ' : 'Còn '}${size(rev)} nữa nếu bạn xem qua vài mục bên dưới.`)), art('broom')),
+      hot().length > 0 && h('div', { className: 'note' }, h('div', {}, h('b', {}, `${num(hot().length)} ứng dụng đang ngốn máy`), h('div', { className: 'sm' }, hot().slice(0, 3).map((a) => a.name).join(', '))), btn('Xem và tăng tốc', () => { st.tabS = 'run'; go('speed'); })),
       S1.length > 0 && h('div', { className: 'sec' }, h('h2', { className: 'g' }, 'An toàn, đã chọn sẵn'), box(S1.map(line))), S2.length > 0 && h('div', { className: 'sec' }, h('h2', { className: 'y' }, 'Nên xem trước khi dọn'), box(S2.map(line)))),
     h('div', { className: 'foot' }, h('div', {}, h('b', {}, size(sum(pick))), ' đã chọn, sẽ vào Thùng rác'), btn('Quét lại', () => scan('care')), btn(pick.length ? `Dọn ${size(sum(pick))}` : 'Dọn', run, 'pri', { disabled: !pick.length }))];
   },
@@ -142,11 +169,11 @@ const PAGES = {
     const n = st.node; return h('div', { className: 'pg fix' }, head(st.trail.length ? `${n.name}, ${size(n.size)}` : `${size(n.size)} đang dùng nằm ở đâu`, n.path || (st.trail.length ? null : 'Bấm vào một ô để đi vào bên trong.'), btn('Quét lại', () => scan('map'))), result('map'),
       h('div', { className: 'crumbs', 'aria-label': 'Vị trí' }, st.crumbs.map((c, i) => [i > 0 && h('span', { className: 'sm' }, '›'), i === st.crumbs.length - 1 ? h('b', {}, c) : btn(c, () => dive(st.trail.slice(0, i), st.crumbs.slice(0, i + 1)), 'link')]), !st.trail.length && h('span', { className: 'sm' }, `Còn trống ${size(st.map.disk.free)} trên ${size(st.map.disk.total)}${st.map.full ? '' : '. Mail, Tin nhắn và dữ liệu riêng của app chưa được đo.'}`)), h('div', { className: 'map grow', id: 'map' }));
   },
-  start() {
-    const s = st.start; if (!s) return pg(head('Mở cùng máy', 'Đang đọc…')); const L = st.login;
+  start(tabs) {
+    const s = st.start; if (!s) return pg(head('Tăng tốc', 'Đang đọc…'), tabs); const L = st.login;
     const flip = (i) => async (e) => { e.target.disabled = true; const r = await dd.startupSet(i.id, e.target.checked); if (r.reload || r.ok) { if (i.kind === 'login') st.login = await dd.loginItems(); else st.start = await dd.startup(); } st.err.start = r.ok ? null : `macOS không cho Dọn Dẹp đổi “${i.name}”. Hãy đổi trong Cài đặt hệ thống.`; render(); };
     const line = (i, d) => h('label', { className: 'r' }, h('div', { className: 'ico' }, i.name[0]), name(i.name, d, true), i.broken && tag('Hỏng', 'y'), h('input', { type: 'checkbox', className: 'sw', role: 'switch', checked: i.on, 'aria-label': i.name, onchange: flip(i) })); const on = s.items.filter((i) => i.on).length;
-    return pg(head('Mở cùng máy', 'Tắt bớt để máy khởi động nhanh hơn. Tắt không xóa ứng dụng, bật lại lúc nào cũng được.'), errBox('start'),
+    return pg(head('Tăng tốc', 'Tắt bớt để máy khởi động nhanh hơn. Tắt không xóa ứng dụng, bật lại lúc nào cũng được.'), tabs, errBox('start'),
       h('div', { className: 'sec' }, h('h2', {}, `Chạy nền, ${num(on)} mục đang bật`), s.items.length ? box(s.items.map((i) => line(i, i.broken ? 'Chương trình này không còn trên máy' : i.label))) : h('div', { className: 'note' }, 'Không có mục chạy nền nào của ứng dụng bạn cài.')),
       h('div', { className: 'sec' }, h('h2', {}, 'Mở cửa sổ khi đăng nhập'), !L ? box(h('div', { className: 'r' }, name('Đọc danh sách từ macOS', 'macOS sẽ hỏi cho phép Dọn Dẹp dùng System Events.'), btn('Đọc danh sách', async () => { st.login = await dd.loginItems(); render(); }))) : L.denied ? box(h('div', { className: 'r' }, name('Chưa được phép', 'Bật Dọn Dẹp trong Quyền riêng tư & Bảo mật, mục Tự động hóa.'), btn('Thử lại', async () => { st.login = await dd.loginItems(); render(); }))) : L.items.length ? box(L.items.map((i) => line(i, i.path))) : h('div', { className: 'note' }, 'Không có ứng dụng nào.')),
       h('div', { className: 'sec' }, h('h2', {}, 'Do hệ thống quản lý'), box(h('div', { className: 'r' }, name(`${num(s.system)} mục cài cho mọi người dùng`, 'Chỉ đổi được trong Cài đặt hệ thống của macOS.'), btn('Mở Cài đặt hệ thống', () => dd.openLogin())))));
