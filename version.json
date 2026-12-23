@@ -1,12 +1,14 @@
 {
- "version": "3.0.0",
- "file": "Don-Dep-3.0.dmg",
- "sha256": "7f441677953343b79da0b92d5efe6e45012dab6eb61912936152644cc7352bdf",
- "size": 100652086,
+ "version": "4.0.0",
+ "file": "Don-Dep-4.0.dmg",
+ "sha256": "be4b1e0044a4c0e9eafa25ce0a0262565b55fc4db1c9adc8e92baa65e37bf2dd",
+ "size": 100688571,
  "notes": [
-  "Dọn nhanh: một lần quét cho mọi nhóm",
-  "Bản đồ ổ đĩa, mở cùng máy, lịch sử dọn",
-  "Tìm dữ liệu sót của ứng dụng đã gỡ",
-  "Cập nhật ngay trong ứng dụng"
+  "Tăng tốc: thoát ứng dụng làm chậm máy, bảo trì, giải phóng bộ nhớ",
+  "Bảo vệ: tình trạng macOS, dấu vết duyệt web, quyền ứng dụng",
+  "Ứng dụng: đặt lại như mới, tìm bản mới",
+  "Tệp cá nhân: Tải về theo nguồn, ảnh giống nhau, model AI",
+  "Đám mây: bỏ bản trên máy, giữ bản trực tuyến",
+  "Công cụ: tìm theo nhu cầu, sức khỏe máy, lau màn hình"
  ]
 }
